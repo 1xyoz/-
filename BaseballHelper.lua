@@ -45,9 +45,10 @@ local CONFIG = {
 		RadiusScale = 1.5,    -- marker radius relative to the ball's projected radius
 		MinRadiusPx = 12,
 		MaxRadiusPx = 90,
-		Smoothing = 0.4,      -- 0 = raw prediction, closer to 1 = smoother but laggier
-		ShowLiveBall = true,  -- ring around the ball's current position
-		LiveColor = Color3.fromRGB(255, 220, 0),
+		SmoothTime = 0.05,    -- s; time constant of world-space smoothing of the predicted point
+		HoldTime = 0.15,      -- s the last prediction stays on screen through a brief tracking gap
+		HighlightColor = Color3.fromRGB(255, 220, 0),
+		HighlightFillTransparency = 0.4,
 	},
 	Teleport = {
 		HeightOffset = 3,     -- studs above the ball
@@ -228,6 +229,7 @@ end
 
 local State = {
 	BallEsp = false,
+	BallHighlight = true,
 	Fly = false,
 	WalkSpeed = false,
 	InfJump = false,
@@ -562,24 +564,22 @@ local markerStroke = Instance.new("UIStroke")
 markerStroke.Thickness = 2
 markerStroke.Parent = marker
 
-local liveMarker = Instance.new("Frame")
-liveMarker.Name = "LiveBall"
-liveMarker.AnchorPoint = Vector2.new(0.5, 0.5)
-liveMarker.BackgroundTransparency = 1
-liveMarker.Visible = false
-liveMarker.Parent = gui
-Instance.new("UICorner", liveMarker).CornerRadius = UDim.new(1, 0)
-local liveStroke = Instance.new("UIStroke")
-liveStroke.Thickness = 2
-liveStroke.Parent = liveMarker
+-- Engine-rendered outline on the ball: drawn by the renderer itself, so it never lags the ball or camera.
+local ballHighlight = Instance.new("Highlight")
+ballHighlight.Name = "BallHighlight"
+ballHighlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+ballHighlight.OutlineTransparency = 0
+ballHighlight.Enabled = false
+ballHighlight.Parent = gui.Parent or gui
 
 local function applyMarkerStyle()
 	marker.BackgroundColor3 = CONFIG.Esp.Color
 	marker.BackgroundTransparency = CONFIG.Esp.Transparency
 	markerStroke.Color = CONFIG.Esp.Color
 	markerStroke.Transparency = math.min(1, CONFIG.Esp.Transparency * 0.6)
-	liveStroke.Color = CONFIG.Esp.LiveColor
-	liveStroke.Transparency = math.min(1, CONFIG.Esp.Transparency * 0.6)
+	ballHighlight.FillColor = CONFIG.Esp.HighlightColor
+	ballHighlight.OutlineColor = CONFIG.Esp.HighlightColor
+	ballHighlight.FillTransparency = CONFIG.Esp.HighlightFillTransparency
 end
 applyMarkerStyle()
 
@@ -727,7 +727,7 @@ end
 
 local UI_URL = "https://raw.githubusercontent.com/1xyoz/1xyoz-ui/main/main.lua"
 local UI_IDS = {
-	"BH_BallEsp", "BH_BallLock", "BH_EspTransparency", "BH_EspColor", "BH_Fly", "BH_FlySpeed",
+	"BH_BallEsp", "BH_BallHighlight", "BH_BallLock", "BH_EspTransparency", "BH_EspColor", "BH_Fly", "BH_FlySpeed",
 	"BH_WalkSpeed", "BH_WalkSpeedValue", "BH_InfJump", "BH_JumpPower", "BH_JumpPowerValue",
 }
 
@@ -787,8 +787,15 @@ ballBox:AddToggle("BH_BallEsp", {
 		State.BallEsp = v
 		if not v then
 			marker.Visible = false
-			liveMarker.Visible = false
+			ballHighlight.Enabled = false
 		end
+	end,
+})
+ballBox:AddToggle("BH_BallHighlight", {
+	Text = "공 하이라이트", Default = State.BallHighlight,
+	Callback = function(v)
+		State.BallHighlight = v
+		if not v then ballHighlight.Enabled = false end
 	end,
 })
 ballBox:AddSlider("BH_EspTransparency", {
@@ -931,8 +938,18 @@ track(RunService.Heartbeat:Connect(function(dt)
 	end
 end))
 
-local smoothPos = nil
-track(RunService.RenderStepped:Connect(function(dt)
+local RENDER_STEP = "BaseballHelperEsp"
+local smoothWorld, lastPredAt = nil, -math.huge
+
+local function hideEsp()
+	marker.Visible = false
+	ballHighlight.Enabled = false
+	ballHighlight.Adornee = nil
+	smoothWorld = nil
+end
+
+-- Bound right after the camera step so the 2D marker is projected with this frame's camera.
+RunService:BindToRenderStep(RENDER_STEP, Enum.RenderPriority.Camera.Value + 1, function(dt)
 	Tracker.time = Tracker.time + dt
 	if not State.BallEsp then
 		espReason = "ESP 꺼짐"
@@ -941,52 +958,52 @@ track(RunService.RenderStepped:Connect(function(dt)
 	local ball = getBall()
 	local cam = workspace.CurrentCamera
 	if not ball or not cam then
-		marker.Visible = false
-		liveMarker.Visible = false
-		smoothPos = nil
+		hideEsp()
 		espReason = "공 없음"
 		return
 	end
+
+	if State.BallHighlight then
+		if ballHighlight.Adornee ~= ball then ballHighlight.Adornee = ball end
+		ballHighlight.Enabled = true
+	else
+		ballHighlight.Enabled = false
+	end
+
 	local segmentBefore = Tracker.startPos
 	trackerSample(ball, Tracker.time)
-	if Tracker.startPos ~= segmentBefore then smoothPos = nil end
-
-	local ballRadius = math.max(ball.Size.X, ball.Size.Y, ball.Size.Z) * 0.5
-	local liveVp = cam:WorldToViewportPoint(ball.Position)
-	local liveR = PMath.screenRadius(ballRadius, liveVp.Z, cam.ViewportSize.Y, cam.FieldOfView)
-	if CONFIG.Esp.ShowLiveBall and liveR then
-		local lr = PMath.clamp(liveR * 1.3, 8, 60)
-		liveMarker.Position = UDim2.fromOffset(liveVp.X, liveVp.Y)
-		liveMarker.Size = UDim2.fromOffset(lr * 2, lr * 2)
-		liveMarker.Visible = true
-	else
-		liveMarker.Visible = false
-	end
+	if Tracker.startPos ~= segmentBefore then smoothWorld = nil end
 
 	local world, reason = predictCrossing()
 	espReason = reason or "예측 표시 중"
-	if not world then
+	if world then
+		if smoothWorld then
+			smoothWorld = smoothWorld:Lerp(world, 1 - math.exp(-dt / CONFIG.Esp.SmoothTime))
+		else
+			smoothWorld = world
+		end
+		lastPredAt = Tracker.time
+	elseif smoothWorld and Tracker.time - lastPredAt > CONFIG.Esp.HoldTime then
+		smoothWorld = nil
+	end
+	if not smoothWorld then
 		marker.Visible = false
-		smoothPos = nil
 		return
 	end
-	local vp = cam:WorldToViewportPoint(world)
+
+	local vp = cam:WorldToViewportPoint(smoothWorld)
+	local ballRadius = math.max(ball.Size.X, ball.Size.Y, ball.Size.Z) * 0.5
 	local radius = PMath.screenRadius(ballRadius, vp.Z, cam.ViewportSize.Y, cam.FieldOfView)
 	if not radius then
 		marker.Visible = false
 		espReason = "예측 위치가 카메라 뒤"
 		return
 	end
-	local screen = Vector2.new(vp.X, vp.Y)
-	if smoothPos then
-		screen = smoothPos:Lerp(screen, 1 - CONFIG.Esp.Smoothing)
-	end
-	smoothPos = screen
 	local r = PMath.clamp(radius * CONFIG.Esp.RadiusScale, CONFIG.Esp.MinRadiusPx, CONFIG.Esp.MaxRadiusPx)
-	marker.Position = UDim2.fromOffset(screen.X, screen.Y)
+	marker.Position = UDim2.fromOffset(vp.X, vp.Y)
 	marker.Size = UDim2.fromOffset(r * 2, r * 2)
 	marker.Visible = true
-end))
+end)
 
 track(UserInputService.JumpRequest:Connect(function()
 	if not State.InfJump or State.Fly then return end
@@ -1014,6 +1031,8 @@ unload = function()
 	for _, c in ipairs(connections) do
 		pcall(function() c:Disconnect() end)
 	end
+	pcall(function() RunService:UnbindFromRenderStep(RENDER_STEP) end)
+	ballHighlight:Destroy()
 	gui:Destroy()
 	if uiOwned then
 		pcall(function() Ui:Unload() end)
