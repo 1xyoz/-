@@ -10,15 +10,18 @@ local CONFIG = {
 		-- UNKNOWN for this game: full path of the ball part, e.g. "Workspace.Folder.Ball".
 		-- "" = not used. Find it with the "공 스캔" button while a pitch is in the air.
 		Path = "",
-		-- UNKNOWN for this game: exact Name of the ball part (any parent). "" = not used.
-		Name = "",
+		-- Exact Name of the ball part (any parent). "" = auto-detect.
+		-- "BaseballSize": name this script's auto-detect picked in-game (status label, 2026-11-28) and the
+		-- user identified as the ball. Not yet confirmed to follow the whole pitch trajectory.
+		Name = "BaseballSize",
 		-- Auto-detect heuristic (uncalibrated): small, roughly round part that moves fast.
 		MaxSize = 3,          -- studs, largest dimension
 		MinRoundness = 0.6,   -- smallest / largest dimension
 		MinSpeed = 20,        -- studs/s; slower movement is not treated as a thrown ball
 		MaxSpeed = 2000,      -- studs/s; faster jumps are teleports/respawns, not flight
 		ScanInterval = 0.1,   -- s between movement scans of candidate parts
-		LoseAfter = 2.0,      -- s the current ball may stay still before another mover replaces it
+		LoseAfter = 2.0,      -- s the current ball may stay still before another mover replaces it (auto mode)
+		LockedLoseAfter = 0.3, -- same, when locked by Name (a new pitch must be picked up immediately)
 		MaxCandidates = 20000,
 	},
 	Plate = {
@@ -32,8 +35,9 @@ local CONFIG = {
 		MinSamples = 4,
 		MinSpan = 0.05,       -- s; shorter sample spans are too noisy to fit
 		MaxSamples = 60,
-		StaleAfter = 0.25,    -- s without position change resets the track
+		StaleAfter = 0.4,     -- s without position change resets the track (tolerates replication stalls at high ping)
 		MaxLookahead = 3.0,   -- s; crossings further ahead are ignored
+		MaxAccel = 400,       -- studs/s^2; larger fitted acceleration is treated as noise (uncalibrated)
 	},
 	Esp = {
 		Color = Color3.fromRGB(0, 230, 255),
@@ -42,6 +46,8 @@ local CONFIG = {
 		MinRadiusPx = 12,
 		MaxRadiusPx = 90,
 		Smoothing = 0.4,      -- 0 = raw prediction, closer to 1 = smoother but laggier
+		ShowLiveBall = true,  -- ring around the ball's current position
+		LiveColor = Color3.fromRGB(255, 220, 0),
 	},
 	Teleport = {
 		HeightOffset = 3,     -- studs above the ball
@@ -89,6 +95,21 @@ function PMath.fitQuadratic(ts, vs, n, span)
 	return d0 / det, (d1 / det) / span, (d2 / det) / (span * span)
 end
 
+-- Least-squares line v(t) = c0 + c1*t; returns c0, c1 or nil.
+function PMath.fitLinear(ts, vs, n)
+	local st, sv, stt, stv = 0, 0, 0, 0
+	for i = 1, n do
+		local t = ts[i]
+		st = st + t
+		sv = sv + vs[i]
+		stt = stt + t * t
+		stv = stv + t * vs[i]
+	end
+	local det = n * stt - st * st
+	if math.abs(det) < 1e-12 then return nil end
+	return (sv * stt - st * stv) / det, (n * stv - st * sv) / det
+end
+
 -- Smallest root t of A*t^2 + B*t + C = 0 with 0 < t <= maxT, or nil.
 function PMath.solveCrossing(A, B, C, maxT)
 	local best = nil
@@ -119,8 +140,9 @@ end
 
 -- Fits the recent trajectory and returns where it crosses the plane through (ax, ay, az) with unit
 -- normal (nx, ny, nz) pointing along the travel direction: x, y, z, secondsAhead. nil if it never does
--- within maxT or has already crossed. ts are absolute times, oldest first.
-function PMath.predictPlaneCrossing(ts, xs, ys, zs, n, ax, ay, az, nx, ny, nz, maxT)
+-- within maxT or has already crossed. ts are absolute times, oldest first. When the fitted acceleration
+-- exceeds maxAccel (noise from few or jittery samples), a straight-line fit is used instead.
+function PMath.predictPlaneCrossing(ts, xs, ys, zs, n, ax, ay, az, nx, ny, nz, maxT, maxAccel)
 	local tLast = ts[n]
 	local rel = {}
 	for i = 1, n do
@@ -135,6 +157,15 @@ function PMath.predictPlaneCrossing(ts, xs, ys, zs, n, ax, ay, az, nx, ny, nz, m
 	local z0, z1, z2 = PMath.fitQuadratic(rel, zs, n, span)
 	if not (x0 and y0 and z0) then
 		return nil
+	end
+	if maxAccel and 4 * (x2 * x2 + y2 * y2 + z2 * z2) > maxAccel * maxAccel then
+		x0, x1 = PMath.fitLinear(rel, xs, n)
+		y0, y1 = PMath.fitLinear(rel, ys, n)
+		z0, z1 = PMath.fitLinear(rel, zs, n)
+		if not (x0 and y0 and z0) then
+			return nil
+		end
+		x2, y2, z2 = 0, 0, 0
 	end
 	local C = nx * (x0 - ax) + ny * (y0 - ay) + nz * (z0 - az)
 	if C >= 0 then
@@ -351,7 +382,8 @@ local function scanMovers(now)
 	end
 
 	local cur = Detector.current
-	local curStale = cur == nil or cur.Parent == nil or (now - Detector.currentMovedAt > CONFIG.Ball.LoseAfter)
+	local loseAfter = (CONFIG.Ball.Name ~= "") and CONFIG.Ball.LockedLoseAfter or CONFIG.Ball.LoseAfter
+	local curStale = cur == nil or cur.Parent == nil or (now - Detector.currentMovedAt > loseAfter)
 	if best and curStale and not isInCharacter(best) then
 		Detector.current = best
 		Detector.currentMovedAt = now
@@ -414,39 +446,25 @@ end
 -- Trajectory tracking and ESP
 ----------------------------------------------------------------------------------------------------
 
-local Tracker = { part = nil, ts = {}, xs = {}, ys = {}, zs = {}, n = 0, startPos = nil, lastPos = nil, lastChange = 0, time = 0 }
+local Tracker = { part = nil, ts = {}, xs = {}, ys = {}, zs = {}, n = 0, startPos = nil, lastSample = nil, lastPos = nil, lastChange = 0, time = 0 }
+
+local function clearSamples()
+	Tracker.ts, Tracker.xs, Tracker.ys, Tracker.zs, Tracker.n = {}, {}, {}, {}, 0
+	Tracker.startPos, Tracker.lastSample = nil, nil
+end
 
 local function trackerReset(part)
 	Tracker.part = part
-	Tracker.ts, Tracker.xs, Tracker.ys, Tracker.zs, Tracker.n = {}, {}, {}, {}, 0
-	Tracker.startPos, Tracker.lastPos = nil, nil
+	Tracker.lastPos = nil
+	clearSamples()
 end
 
-local function trackerSample(part, now)
-	if Tracker.part ~= part then
-		trackerReset(part)
-	end
-	local pos = part.Position
-	local lp = Tracker.lastPos
-	if lp and pos == lp then
-		if now - Tracker.lastChange > CONFIG.Predict.StaleAfter then
-			trackerReset(part)
-		end
-		return
-	end
-	if lp then
-		local dt = now - Tracker.lastChange
-		local speed = (pos - lp).Magnitude / math.max(dt, 1e-4)
-		if dt > CONFIG.Predict.StaleAfter or speed < CONFIG.Ball.MinSpeed or speed > CONFIG.Ball.MaxSpeed then
-			trackerReset(part)
-		end
-	end
+local function pushSample(pos, now)
 	local n = Tracker.n + 1
 	Tracker.n = n
 	Tracker.ts[n], Tracker.xs[n], Tracker.ys[n], Tracker.zs[n] = now, pos.X, pos.Y, pos.Z
+	Tracker.lastSample = pos
 	if n == 1 then Tracker.startPos = pos end
-	Tracker.lastPos, Tracker.lastChange = pos, now
-
 	while Tracker.n > 0 and (now - Tracker.ts[1] > CONFIG.Predict.Window or Tracker.n > CONFIG.Predict.MaxSamples) do
 		table.remove(Tracker.ts, 1)
 		table.remove(Tracker.xs, 1)
@@ -454,6 +472,32 @@ local function trackerSample(part, now)
 		table.remove(Tracker.zs, 1)
 		Tracker.n = Tracker.n - 1
 	end
+end
+
+-- Only positions that changed become samples. A position seen while the ball sat still (e.g. in the
+-- pitcher's hand) is remembered but never sampled: its timestamp says nothing about when the ball left.
+local function trackerSample(part, now)
+	if Tracker.part ~= part then
+		trackerReset(part)
+	end
+	local pos = part.Position
+	local lp = Tracker.lastPos
+	if lp and pos == lp then
+		if Tracker.n > 0 and now - Tracker.lastChange > CONFIG.Predict.StaleAfter then
+			clearSamples()
+		end
+		return
+	end
+	Tracker.lastPos, Tracker.lastChange = pos, now
+	if not lp then return end
+	if Tracker.n > 0 then
+		local dt = now - Tracker.ts[Tracker.n]
+		local speed = (pos - Tracker.lastSample).Magnitude / math.max(dt, 1e-4)
+		if dt > CONFIG.Predict.StaleAfter or speed < CONFIG.Ball.MinSpeed or speed > CONFIG.Ball.MaxSpeed then
+			clearSamples()
+		end
+	end
+	pushSample(pos, now)
 end
 
 local function getAnchorPosition()
@@ -467,19 +511,21 @@ end
 
 -- Returns predicted world position of the plate-plane crossing for the tracked ball, or nil.
 local function predictCrossing()
-	if Tracker.n < CONFIG.Predict.MinSamples then return nil end
-	if Tracker.ts[Tracker.n] - Tracker.ts[1] < CONFIG.Predict.MinSpan then return nil end
+	if Tracker.n == 0 then return nil, "공이 멈춰 있음" end
+	if Tracker.n < CONFIG.Predict.MinSamples or Tracker.ts[Tracker.n] - Tracker.ts[1] < CONFIG.Predict.MinSpan then
+		return nil, "샘플 모으는 중"
+	end
 	local anchor = getAnchorPosition()
-	if not anchor or not Tracker.startPos then return nil end
+	if not anchor or not Tracker.startPos then return nil, "기준 위치(캐릭터/홈플레이트) 없음" end
 	local d = anchor - Tracker.startPos
 	local flat = Vector3.new(d.X, 0, d.Z)
-	if flat.Magnitude < 1 then return nil end
+	if flat.Magnitude < 1 then return nil, "공이 기준 위치에서 출발함" end
 	local nrm = flat.Unit
 	local p = anchor + nrm * CONFIG.Plate.Offset
 	local x, y, z = PMath.predictPlaneCrossing(Tracker.ts, Tracker.xs, Tracker.ys, Tracker.zs, Tracker.n,
-		p.X, p.Y, p.Z, nrm.X, nrm.Y, nrm.Z, CONFIG.Predict.MaxLookahead)
-	if not x or x ~= x or y ~= y or z ~= z then return nil end
-	return Vector3.new(x, y, z)
+		p.X, p.Y, p.Z, nrm.X, nrm.Y, nrm.Z, CONFIG.Predict.MaxLookahead, CONFIG.Predict.MaxAccel)
+	if not x or x ~= x or y ~= y or z ~= z then return nil, "이쪽으로 오지 않음" end
+	return Vector3.new(x, y, z), nil
 end
 
 ----------------------------------------------------------------------------------------------------
@@ -516,11 +562,24 @@ local markerStroke = Instance.new("UIStroke")
 markerStroke.Thickness = 2
 markerStroke.Parent = marker
 
+local liveMarker = Instance.new("Frame")
+liveMarker.Name = "LiveBall"
+liveMarker.AnchorPoint = Vector2.new(0.5, 0.5)
+liveMarker.BackgroundTransparency = 1
+liveMarker.Visible = false
+liveMarker.Parent = gui
+Instance.new("UICorner", liveMarker).CornerRadius = UDim.new(1, 0)
+local liveStroke = Instance.new("UIStroke")
+liveStroke.Thickness = 2
+liveStroke.Parent = liveMarker
+
 local function applyMarkerStyle()
 	marker.BackgroundColor3 = CONFIG.Esp.Color
 	marker.BackgroundTransparency = CONFIG.Esp.Transparency
 	markerStroke.Color = CONFIG.Esp.Color
 	markerStroke.Transparency = math.min(1, CONFIG.Esp.Transparency * 0.6)
+	liveStroke.Color = CONFIG.Esp.LiveColor
+	liveStroke.Transparency = math.min(1, CONFIG.Esp.Transparency * 0.6)
 end
 applyMarkerStyle()
 
@@ -726,7 +785,10 @@ ballBox:AddToggle("BH_BallEsp", {
 	Text = "Ball ESP (예측 위치)",
 	Callback = function(v)
 		State.BallEsp = v
-		if not v then marker.Visible = false end
+		if not v then
+			marker.Visible = false
+			liveMarker.Visible = false
+		end
 	end,
 })
 ballBox:AddSlider("BH_EspTransparency", {
@@ -747,7 +809,8 @@ ballBox:AddDivider()
 ballBox:AddButton("공으로 텔레포트", teleportToBall)
 local AUTO = "자동"
 local ballLock = ballBox:AddDropdown("BH_BallLock", {
-	Text = "공 고정", Values = { AUTO }, Default = AUTO,
+	Text = "공 고정", Values = (CONFIG.Ball.Name ~= "") and { AUTO, CONFIG.Ball.Name } or { AUTO },
+	Default = (CONFIG.Ball.Name ~= "") and CONFIG.Ball.Name or AUTO,
 	Callback = function(v)
 		local name = (v == nil or v == AUTO) and "" or tostring(v)
 		if name == CONFIG.Ball.Name then return end
@@ -819,9 +882,14 @@ local scriptBox = tab:AddRightGroupbox("Script")
 scriptBox:AddLabel("메뉴: 왼쪽 위 Toggle UI")
 scriptBox:AddButton("스크립트 종료 (Unload)", function() unload() end)
 
+local espReason = "ESP 꺼짐"
 local function updateBallStatus()
 	local ball = getBall()
-	ballStatus:SetText("공: " .. (ball and ball.Name or "없음 (투구 중 다시 확인)"))
+	if not ball then
+		ballStatus:SetText("공: 없음 (투구 중 다시 확인)")
+		return
+	end
+	ballStatus:SetText(string.format("공: %s · 샘플 %d · %s", ball.Name, Tracker.n, espReason))
 end
 
 ----------------------------------------------------------------------------------------------------
@@ -834,7 +902,8 @@ track(workspace.DescendantRemoving:Connect(removeCandidate))
 
 track(RunService.Heartbeat:Connect(function(dt)
 	Detector.time = Detector.time + dt
-	if CONFIG.Ball.Path == "" and Detector.time - Detector.lastScan >= CONFIG.Ball.ScanInterval then
+	local interval = (CONFIG.Ball.Name ~= "") and 0 or CONFIG.Ball.ScanInterval
+	if CONFIG.Ball.Path == "" and Detector.time - Detector.lastScan >= interval then
 		scanMovers(Detector.time)
 	end
 	if Detector.time >= Detector.statusAt then
@@ -865,28 +934,47 @@ end))
 local smoothPos = nil
 track(RunService.RenderStepped:Connect(function(dt)
 	Tracker.time = Tracker.time + dt
-	if not State.BallEsp then return end
+	if not State.BallEsp then
+		espReason = "ESP 꺼짐"
+		return
+	end
 	local ball = getBall()
-	if not ball then
+	local cam = workspace.CurrentCamera
+	if not ball or not cam then
 		marker.Visible = false
+		liveMarker.Visible = false
 		smoothPos = nil
+		espReason = "공 없음"
 		return
 	end
 	local segmentBefore = Tracker.startPos
 	trackerSample(ball, Tracker.time)
 	if Tracker.startPos ~= segmentBefore then smoothPos = nil end
 
-	local world = predictCrossing()
-	local cam = workspace.CurrentCamera
-	if not world or not cam then
+	local ballRadius = math.max(ball.Size.X, ball.Size.Y, ball.Size.Z) * 0.5
+	local liveVp = cam:WorldToViewportPoint(ball.Position)
+	local liveR = PMath.screenRadius(ballRadius, liveVp.Z, cam.ViewportSize.Y, cam.FieldOfView)
+	if CONFIG.Esp.ShowLiveBall and liveR then
+		local lr = PMath.clamp(liveR * 1.3, 8, 60)
+		liveMarker.Position = UDim2.fromOffset(liveVp.X, liveVp.Y)
+		liveMarker.Size = UDim2.fromOffset(lr * 2, lr * 2)
+		liveMarker.Visible = true
+	else
+		liveMarker.Visible = false
+	end
+
+	local world, reason = predictCrossing()
+	espReason = reason or "예측 표시 중"
+	if not world then
 		marker.Visible = false
 		smoothPos = nil
 		return
 	end
 	local vp = cam:WorldToViewportPoint(world)
-	local radius = PMath.screenRadius(math.max(ball.Size.X, ball.Size.Y, ball.Size.Z) * 0.5, vp.Z, cam.ViewportSize.Y, cam.FieldOfView)
+	local radius = PMath.screenRadius(ballRadius, vp.Z, cam.ViewportSize.Y, cam.FieldOfView)
 	if not radius then
 		marker.Visible = false
+		espReason = "예측 위치가 카메라 뒤"
 		return
 	end
 	local screen = Vector2.new(vp.X, vp.Y)

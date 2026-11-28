@@ -23,9 +23,9 @@
 
 ## 실행
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/1xyoz/1xyoz-HUB/main/baseball.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/1xyoz/-/ccr-76cac1a2-v7epyf/BaseballHelper.lua"))()
 ```
-공개 저장소 `1xyoz-HUB`의 `baseball.lua`가 이 파일의 복사본임. 스크립트를 고치면 그 파일도 같이 갱신해야 링크에 반영됨.
+raw 링크는 저장소가 **Public**일 때만 동작함. private이면 `404: Not Found`만 받아져서 아무것도 실행되지 않음.
 
 ## 게임별 값 (현재 UNKNOWN)
 이 게임의 공과 홈플레이트 경로는 아직 확인되지 않음. 그래서 기본값은 **자동 감지**:
