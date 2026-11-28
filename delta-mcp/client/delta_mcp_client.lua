@@ -24,7 +24,7 @@ local CONFIG = {
 	Verbose = true,           -- print connect/disconnect messages to the console
 }
 
-local CLIENT_VERSION = "0.1.0"
+local CLIENT_VERSION = "0.2.0"
 
 if string.find(CONFIG.Url, "__MCP_", 1, true) or string.find(CONFIG.Token, "__MCP_", 1, true) then
 	error("[DeltaMCP] CONFIG.Url / CONFIG.Token are not set. Load via /client.lua or edit them.", 0)

@@ -35,8 +35,8 @@ export function localAddresses(): string[] {
   return out;
 }
 
-export function loaderLines(config: BridgeConfig): string[] {
-  if (config.publicUrl) return [`loadstring(game:HttpGet("${config.publicUrl}/client.lua?t=${config.token}"))()`];
+export function loaderLines(config: BridgeConfig, publicBase?: string): string[] {
+  if (publicBase) return [`loadstring(game:HttpGet("${publicBase}/client.lua?t=${config.token}"))()`];
   const hosts =
     config.host === "0.0.0.0" || config.host === "::" ? [...localAddresses(), "127.0.0.1"] : [config.host];
   return hosts.map(
@@ -80,9 +80,10 @@ export function registerTools(server: McpServer, bridge: Bridge, config: BridgeC
       text({
         listening: `${config.host}:${config.port}`,
         tokenSource: config.tokenWasGenerated ? "generated at startup (set DELTA_MCP_TOKEN to keep it stable)" : "DELTA_MCP_TOKEN",
-        loaders: loaderLines(config),
-        note:
-          "Run one loader inside the executor. A phone must use the PC's LAN address; 127.0.0.1 only works when Roblox runs on this PC.",
+        loaders: loaderLines(config, bridge.publicBase()),
+        note: bridge.publicBase()
+          ? "Run the loader inside the executor."
+          : "Run one loader inside the executor. A phone must use the PC's LAN address; 127.0.0.1 only works when Roblox runs on this PC.",
         clients: bridge.listClients().length,
       }),
   );

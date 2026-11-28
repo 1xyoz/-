@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 
 export interface BridgeConfig {
+  /** stdio: the AI client starts this process. http: MCP is served at /mcp/<token> on the bridge port. */
+  transport: "stdio" | "http";
   host: string;
   port: number;
   /** Base URL injected into client.lua instead of http://<Host header>, e.g. an https tunnel. */
@@ -36,10 +38,15 @@ export function loadConfig(): BridgeConfig {
   if (publicUrl !== undefined && !/^https?:\/\/[A-Za-z0-9.\-]+(:\d{1,5})?(\/[A-Za-z0-9._~\-\/]*)?$/.test(publicUrl)) {
     throw new Error("DELTA_MCP_PUBLIC_URL must look like http(s)://host[:port][/path]");
   }
+  const transport = process.env.DELTA_MCP_TRANSPORT || "stdio";
+  if (transport !== "stdio" && transport !== "http") throw new Error('DELTA_MCP_TRANSPORT must be "stdio" or "http"');
+  // Hosting platforms pass the port to bind in PORT.
+  const defaultPort = process.env.PORT ? intFromEnv("PORT", 28650, 1, 65535) : 28650;
   const pollHoldMs = intFromEnv("DELTA_MCP_POLL_HOLD_MS", 10_000, 0, 120_000);
   return {
+    transport,
     host: process.env.DELTA_MCP_HOST || "0.0.0.0",
-    port: intFromEnv("DELTA_MCP_PORT", 28650, 1, 65535),
+    port: intFromEnv("DELTA_MCP_PORT", defaultPort, 1, 65535),
     publicUrl,
     token,
     tokenWasGenerated: !(envToken && envToken !== ""),

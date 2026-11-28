@@ -10,7 +10,32 @@ AI 클라이언트 ──stdio(MCP)── delta-mcp (Node, PC) ──HTTP long-p
 실행기 쪽 스크립트가 서버로 접속하는 구조(서버가 실행기로 접속하지 않음). 그래서 Delta가 폰에 있어도
 PC의 LAN 주소로 접속하면 됨. WebSocket 없이 `request`(UNC) 하나만 있으면 동작함.
 
-## 빌드
+## 폰만 쓰기 (Android, PC 없음)
+서버를 무료 클라우드(Render)에 올리고, Claude는 "커스텀 커넥터"로, Delta는 HTTPS로 같은 서버에 접속함.
+```
+Claude 앱 ──HTTPS /mcp/<토큰>── delta-mcp (Render) ──HTTPS long-poll── Delta (폰)
+```
+1. 폰 브라우저로 https://render.com 가입 (GitHub 계정으로 로그인하면 저장소 연결이 쉬움).
+2. **New → Web Service** → 저장소 `1xyoz/-` 선택 후 아래처럼 입력:
+   - Branch: `ccr-ae416451-m7nwzb`
+   - Root Directory: `delta-mcp`
+   - Build Command: `npm install && npm run build`
+   - Start Command: `node dist/index.js`
+   - Instance Type: Free
+   - Environment Variables: `DELTA_MCP_TRANSPORT` = `http`, `DELTA_MCP_TOKEN` = 직접 정한 토큰(영문/숫자/`_`/`-`, 8자 이상)
+3. 배포가 끝나면 주소가 나옴: `https://<이름>.onrender.com`. 브라우저로 열어서 `delta-mcp`가 보이면 정상.
+4. **폰 브라우저로 claude.ai** 접속(앱이 아니라 웹. 커넥터 추가는 웹/데스크톱에서만 됨) → 설정 → 커넥터 →
+   커스텀 커넥터 추가 → URL: `https://<이름>.onrender.com/mcp/<토큰>`
+5. Claude 앱에서 새 대화 → "bridge_info 보여줘" → 나온 로더 줄을 Delta에서 실행.
+6. "execute로 `return game.PlaceId` 실행해줘"로 확인.
+
+주의:
+- URL 안의 토큰이 비밀번호 역할. 커넥터 URL을 남에게 보여주지 말 것.
+- Render 무료는 15분 동안 요청이 없으면 잠들고, 깨어나는 데 1분 정도 걸림. Delta가 접속해 있는 동안은 poll 때문에 안 잠듦.
+  잠든 뒤 첫 요청이 실패하면 1분 뒤 다시 시키면 됨. 잠들면 서버 메모리(로그 등)는 초기화되고, 켜져 있던 Delta 스크립트는 자동으로 다시 접속함.
+- Claude 무료 플랜은 커스텀 커넥터 1개까지(Claude 도움말 기준).
+
+## 빌드 (PC)
 Node 20 이상.
 ```bash
 cd delta-mcp
@@ -75,10 +100,11 @@ Claude Desktop (`claude_desktop_config.json`):
 ## 환경 변수
 | 변수 | 기본값 | 의미 |
 |---|---|---|
+| `DELTA_MCP_TRANSPORT` | `stdio` | `stdio`: AI 클라이언트가 이 프로그램을 직접 실행(PC). `http`: 같은 포트의 `/mcp/<토큰>`에서 MCP 제공(클라우드/커넥터) |
 | `DELTA_MCP_TOKEN` | 시작 시 랜덤 생성 | 실행기 인증 토큰 (`[A-Za-z0-9_-]`, 8~128자) |
 | `DELTA_MCP_HOST` | `0.0.0.0` | 리슨 주소. PC에서만 쓰면 `127.0.0.1`로 제한 가능 |
-| `DELTA_MCP_PORT` | `28650` | 포트 |
-| `DELTA_MCP_PUBLIC_URL` | (없음) | 클라이언트에 넣을 주소를 강제 (예: HTTPS 터널 주소) |
+| `DELTA_MCP_PORT` | `PORT` 또는 `28650` | 포트 (호스팅이 주는 `PORT`를 자동 사용) |
+| `DELTA_MCP_PUBLIC_URL` | (없음) | 클라이언트에 넣을 주소를 강제. 없으면 요청이 들어온 주소를 사용(프록시의 `X-Forwarded-Proto: https` 반영) |
 | `DELTA_MCP_POLL_HOLD_MS` | `10000` | 대기 중인 poll을 잡고 있는 시간 |
 | `DELTA_MCP_STALE_GRACE_MS` | `20000` | poll이 이만큼(+hold) 없으면 연결 끊김으로 처리 |
 | `DELTA_MCP_TIMEOUT_MS` | `30000` | 도구 기본 타임아웃 |
@@ -97,11 +123,13 @@ Claude Desktop (`claude_desktop_config.json`):
 
 ## 검증 상태
 - 서버: TypeScript 빌드 통과.
+- stdio 모드 40개, http 모드 43개 테스트 통과 (http 모드는 MCP SDK의 HTTP 클라이언트로 `/mcp/<토큰>`에 접속해서 같은 시나리오 실행).
 - 클라이언트 + 서버 end-to-end: 클라이언트를 Lua 5.1에서 Roblox 스텁 환경(인스턴스 트리, HttpService, LogService, task 스케줄러,
   `request`는 실제 HTTP)으로 실행하고, MCP SDK 클라이언트로 모든 도구를 호출하는 테스트 39개 통과. 유실된 poll 응답 재전송,
   중복 결과 무시, `/bye`, 연결 끊김 감지, 잘못된 토큰/Host 헤더 거부 포함.
 - **실제 Delta/Roblox에서는 아직 검증 안 됨.** 확인이 필요한 부분:
-  - Delta의 `request`가 `http://`(암호화 없음) 사설 IP로 요청을 보내는지. 막히면 HTTPS 터널을 쓰고 `DELTA_MCP_PUBLIC_URL`을 설정.
+  - Delta의 `request`가 `http://`(암호화 없음) 사설 IP로 요청을 보내는지 (PC 방식). Render 방식은 HTTPS라 해당 없음.
+  - Render에 실제 배포와 Claude 커넥터 연결은 아직 안 해 봄.
   - Delta의 `request`가 10초 long-poll을 끊지 않고 기다리는지. 연결이 자꾸 끊기면 `DELTA_MCP_POLL_HOLD_MS=3000` 정도로 줄이면 됨.
   - `decompile`, `gethiddenproperty` 존재 여부는 `list_clients`의 `capabilities`로 확인.
 

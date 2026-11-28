@@ -4,12 +4,19 @@ import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { loadConfig } from "./config.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { loadConfig, type BridgeConfig } from "./config.js";
 import { Bridge } from "./bridge.js";
 import { loaderLines, registerTools } from "./tools.js";
 
-// stdout carries the MCP protocol; everything human-readable goes to stderr.
+// In stdio mode stdout carries the MCP protocol; everything human-readable goes to stderr.
 const log = (msg: string) => process.stderr.write(`[delta-mcp] ${msg}\n`);
+
+function createMcpServer(bridge: Bridge, config: BridgeConfig): McpServer {
+  const server = new McpServer({ name: "delta-mcp", version: "0.2.0" });
+  registerTools(server, bridge, config);
+  return server;
+}
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -17,12 +24,29 @@ async function main(): Promise<void> {
   if (!existsSync(clientScript)) throw new Error(`client script not found: ${clientScript}`);
 
   const bridge = new Bridge(config, clientScript, log);
-  await bridge.start();
-  log(`bridge listening on ${config.host}:${config.port}`);
-  for (const line of loaderLines(config)) log(`loader: ${line}`);
 
-  const server = new McpServer({ name: "delta-mcp", version: "0.1.0" });
-  registerTools(server, bridge, config);
+  if (config.transport === "http") {
+    // Stateless: every MCP request gets its own server/transport pair; all share the bridge.
+    bridge.setMcpHandler(async (req, res, body) => {
+      const server = createMcpServer(bridge, config);
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+      res.on("close", () => {
+        void transport.close();
+        void server.close();
+      });
+      await server.connect(transport);
+      await transport.handleRequest(req, res, body);
+    });
+  }
+
+  await bridge.start();
+  log(`bridge listening on ${config.host}:${config.port} (MCP over ${config.transport})`);
+  if (config.transport === "http") {
+    const base = config.publicUrl ?? `http://<this-host>:${config.port}`;
+    log(`MCP endpoint: ${base}/mcp/<DELTA_MCP_TOKEN>`);
+  } else {
+    for (const line of loaderLines(config, config.publicUrl)) log(`loader: ${line}`);
+  }
 
   let closing = false;
   const shutdown = async () => {
@@ -33,9 +57,11 @@ async function main(): Promise<void> {
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
-  process.stdin.on("close", shutdown);
 
-  await server.connect(new StdioServerTransport());
+  if (config.transport === "stdio") {
+    process.stdin.on("close", shutdown);
+    await createMcpServer(bridge, config).connect(new StdioServerTransport());
+  }
 }
 
 main().catch((err) => {

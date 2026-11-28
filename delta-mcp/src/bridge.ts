@@ -68,6 +68,10 @@ export interface ClientSummary {
 
 export class BridgeError extends Error {}
 
+export type McpHttpHandler = (req: IncomingMessage, res: ServerResponse, body: unknown) => Promise<void>;
+
+const HOST_RE = /^[A-Za-z0-9.\-]+(:\d{1,5})?$|^\[[0-9A-Fa-f:.]+\](:\d{1,5})?$/;
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -78,6 +82,9 @@ export class Bridge {
   private server?: Server;
   private sweepTimer?: NodeJS.Timeout;
   private readonly tokenBytes: Buffer;
+  private mcpHandler?: McpHttpHandler;
+  /** Base URL seen on the last authenticated MCP request (e.g. https://name.onrender.com). */
+  private observedBase?: string;
 
   constructor(
     private readonly config: BridgeConfig,
@@ -118,6 +125,15 @@ export class Bridge {
       this.pending.delete(id);
     }
     await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
+  }
+
+  setMcpHandler(handler: McpHttpHandler): void {
+    this.mcpHandler = handler;
+  }
+
+  /** Public base URL for loader lines: DELTA_MCP_PUBLIC_URL, else what MCP requests arrived on. */
+  publicBase(): string | undefined {
+    return this.config.publicUrl ?? this.observedBase;
   }
 
   // ---------- API used by MCP tools ----------
@@ -218,15 +234,48 @@ export class Bridge {
     return best;
   }
 
-  private authorized(req: IncomingMessage, url: URL): boolean {
-    const header = req.headers["x-mcp-token"];
-    const given = (typeof header === "string" ? header : undefined) ?? url.searchParams.get("t") ?? "";
+  private tokenMatches(given: string): boolean {
     const buf = Buffer.from(given, "utf8");
     return buf.length === this.tokenBytes.length && timingSafeEqual(buf, this.tokenBytes);
   }
 
+  private authorized(req: IncomingMessage, url: URL): boolean {
+    const header = req.headers["x-mcp-token"];
+    return this.tokenMatches((typeof header === "string" ? header : undefined) ?? url.searchParams.get("t") ?? "");
+  }
+
+  /** Base URL the request arrived on; https when a TLS-terminating proxy says so. */
+  private requestBase(req: IncomingMessage): string | undefined {
+    if (this.config.publicUrl) return this.config.publicUrl;
+    const host = req.headers.host ?? "";
+    if (!HOST_RE.test(host)) return undefined;
+    const fwd = req.headers["x-forwarded-proto"];
+    const proto = (Array.isArray(fwd) ? fwd[0] : fwd)?.split(",")[0]?.trim() === "https" ? "https" : "http";
+    return `${proto}://${host}`;
+  }
+
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://bridge.invalid");
+    if (url.pathname === "/" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("delta-mcp");
+      return;
+    }
+    if (url.pathname.startsWith("/.well-known/")) {
+      // No OAuth: the secret is the token in the MCP path. 404 tells MCP clients there is no auth server.
+      this.json(res, 404, { error: "not found" });
+      return;
+    }
+    if (url.pathname.startsWith("/mcp/") && this.mcpHandler) {
+      if (!this.tokenMatches(url.pathname.slice(5))) {
+        this.json(res, 401, { error: "bad token" });
+        return;
+      }
+      this.observedBase = this.requestBase(req) ?? this.observedBase;
+      const body = req.method === "POST" ? await this.readBody(req) : undefined;
+      await this.mcpHandler(req, res, body);
+      return;
+    }
     if (!this.authorized(req, url)) {
       this.json(res, 401, { error: "bad token" });
       return;
@@ -239,7 +288,8 @@ export class Bridge {
       this.json(res, 404, { error: "not found" });
       return;
     }
-    const body = await this.readJson(req);
+    const raw = await this.readBody(req);
+    const body = isRecord(raw) ? raw : undefined;
     if (body === undefined) {
       this.json(res, 400, { error: "body must be a JSON object" });
       return;
@@ -259,13 +309,12 @@ export class Bridge {
   }
 
   private serveClient(req: IncomingMessage, res: ServerResponse): void {
-    const host = req.headers.host ?? "";
-    // The host header becomes a Lua string literal; reject anything outside host[:port] syntax.
-    if (!this.config.publicUrl && !/^[A-Za-z0-9.\-]+(:\d{1,5})?$|^\[[0-9A-Fa-f:.]+\](:\d{1,5})?$/.test(host)) {
+    // The base URL becomes a Lua string literal; requestBase only accepts host[:port] syntax.
+    const baseUrl = this.requestBase(req);
+    if (!baseUrl) {
       this.json(res, 400, { error: "unexpected Host header" });
       return;
     }
-    const baseUrl = this.config.publicUrl ?? `http://${host}`;
     const src = readFileSync(this.clientScriptPath, "utf8")
       .replace('"__MCP_URL__"', JSON.stringify(baseUrl))
       .replace('"__MCP_TOKEN__"', JSON.stringify(this.config.token));
@@ -420,7 +469,7 @@ export class Bridge {
     }
   }
 
-  private readJson(req: IncomingMessage): Promise<Record<string, unknown> | undefined> {
+  private readBody(req: IncomingMessage): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const chunks: Buffer[] = [];
       let size = 0;
@@ -435,8 +484,7 @@ export class Bridge {
       });
       req.on("end", () => {
         try {
-          const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-          resolve(isRecord(parsed) ? parsed : undefined);
+          resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
         } catch {
           resolve(undefined);
         }
