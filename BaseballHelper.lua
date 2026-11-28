@@ -31,9 +31,10 @@ local CONFIG = {
 		Offset = 0,           -- studs along the pitch direction from the anchor to the plane (uncalibrated)
 	},
 	Predict = {
-		Window = 0.3,         -- s of recent samples used for the fit
-		MinSamples = 4,
-		MinSpan = 0.05,       -- s; shorter sample spans are too noisy to fit
+		Window = 0.5,         -- s of recent samples used for the fit (most of a pitch)
+		MinSamples = 2,       -- first (straight-line + learned curve) prediction after 2 moving samples
+		MinSpan = 0.015,      -- s
+		QuadSamples = 4,      -- from this many samples the curve is fitted from this pitch alone
 		MaxSamples = 60,
 		StaleAfter = 0.4,     -- s without position change resets the track (tolerates replication stalls at high ping)
 		MaxLookahead = 3.0,   -- s; crossings further ahead are ignored
@@ -45,7 +46,7 @@ local CONFIG = {
 		RadiusScale = 1.5,    -- marker radius relative to the ball's projected radius
 		MinRadiusPx = 12,
 		MaxRadiusPx = 90,
-		SmoothTime = 0.05,    -- s; time constant of world-space smoothing of the predicted point
+		SmoothTime = 0.03,    -- s; time constant of world-space smoothing of the predicted point
 		HoldTime = 0.15,      -- s the last prediction stays on screen through a brief tracking gap
 		HighlightColor = Color3.fromRGB(255, 220, 0),
 		HighlightFillTransparency = 0.4,
@@ -140,10 +141,13 @@ function PMath.solveCrossing(A, B, C, maxT)
 end
 
 -- Fits the recent trajectory and returns where it crosses the plane through (ax, ay, az) with unit
--- normal (nx, ny, nz) pointing along the travel direction: x, y, z, secondsAhead. nil if it never does
--- within maxT or has already crossed. ts are absolute times, oldest first. When the fitted acceleration
--- exceeds maxAccel (noise from few or jittery samples), a straight-line fit is used instead.
-function PMath.predictPlaneCrossing(ts, xs, ys, zs, n, ax, ay, az, nx, ny, nz, maxT, maxAccel)
+-- normal (nx, ny, nz) pointing along the travel direction:
+--   x, y, z, secondsAhead, usedQuadratic, accelX2, accelY2, accelZ2   (accel terms are the t^2 coefficients)
+-- nil if it never crosses within maxT or has already crossed. ts are absolute times, oldest first.
+-- With fewer than quadSamples samples (or an implausible fitted acceleration above maxAccel) the path is a
+-- straight-line fit plus the prior t^2 coefficients (px2, py2, pz2; e.g. learned from the previous pitch).
+-- quadSamples = nil always tries the quadratic fit.
+function PMath.predictPlaneCrossing(ts, xs, ys, zs, n, ax, ay, az, nx, ny, nz, maxT, maxAccel, quadSamples, px2, py2, pz2)
 	local tLast = ts[n]
 	local rel = {}
 	for i = 1, n do
@@ -153,20 +157,31 @@ function PMath.predictPlaneCrossing(ts, xs, ys, zs, n, ax, ay, az, nx, ny, nz, m
 	if span <= 0 then
 		return nil
 	end
-	local x0, x1, x2 = PMath.fitQuadratic(rel, xs, n, span)
-	local y0, y1, y2 = PMath.fitQuadratic(rel, ys, n, span)
-	local z0, z1, z2 = PMath.fitQuadratic(rel, zs, n, span)
-	if not (x0 and y0 and z0) then
-		return nil
+	local quad = quadSamples == nil or n >= quadSamples
+	local x0, x1, x2, y0, y1, y2, z0, z1, z2
+	if quad then
+		x0, x1, x2 = PMath.fitQuadratic(rel, xs, n, span)
+		y0, y1, y2 = PMath.fitQuadratic(rel, ys, n, span)
+		z0, z1, z2 = PMath.fitQuadratic(rel, zs, n, span)
+		if not (x0 and y0 and z0) then
+			quad = false
+		elseif maxAccel and 4 * (x2 * x2 + y2 * y2 + z2 * z2) > maxAccel * maxAccel then
+			quad = false
+		end
 	end
-	if maxAccel and 4 * (x2 * x2 + y2 * y2 + z2 * z2) > maxAccel * maxAccel then
-		x0, x1 = PMath.fitLinear(rel, xs, n)
-		y0, y1 = PMath.fitLinear(rel, ys, n)
-		z0, z1 = PMath.fitLinear(rel, zs, n)
+	if not quad then
+		x2, y2, z2 = px2 or 0, py2 or 0, pz2 or 0
+		local rx, ry, rz = {}, {}, {}
+		for i = 1, n do
+			local t2 = rel[i] * rel[i]
+			rx[i], ry[i], rz[i] = xs[i] - x2 * t2, ys[i] - y2 * t2, zs[i] - z2 * t2
+		end
+		x0, x1 = PMath.fitLinear(rel, rx, n)
+		y0, y1 = PMath.fitLinear(rel, ry, n)
+		z0, z1 = PMath.fitLinear(rel, rz, n)
 		if not (x0 and y0 and z0) then
 			return nil
 		end
-		x2, y2, z2 = 0, 0, 0
 	end
 	local C = nx * (x0 - ax) + ny * (y0 - ay) + nz * (z0 - az)
 	if C >= 0 then
@@ -179,7 +194,7 @@ function PMath.predictPlaneCrossing(ts, xs, ys, zs, n, ax, ay, az, nx, ny, nz, m
 		return nil
 	end
 	local t2 = t * t
-	return x0 + x1 * t + x2 * t2, y0 + y1 * t + y2 * t2, z0 + z1 * t + z2 * t2, t
+	return x0 + x1 * t + x2 * t2, y0 + y1 * t + y2 * t2, z0 + z1 * t + z2 * t2, t, quad, x2, y2, z2
 end
 
 -- Projected radius in pixels of a sphere of worldRadius at camera depth; fovDeg is vertical FOV.
@@ -511,7 +526,11 @@ local function getAnchorPosition()
 	return root and root.Position
 end
 
--- Returns predicted world position of the plate-plane crossing for the tracked ball, or nil.
+-- t^2 coefficients of the last pitch that was fitted from enough samples; used for the early guess
+-- of the next pitch (drop/break are similar between pitches). Zero until one pitch has been seen.
+local Learned = { x2 = 0, y2 = 0, z2 = 0, valid = false }
+
+-- Returns predicted world position of the plate-plane crossing for the tracked ball, or nil and a reason.
 local function predictCrossing()
 	if Tracker.n == 0 then return nil, "공이 멈춰 있음" end
 	if Tracker.n < CONFIG.Predict.MinSamples or Tracker.ts[Tracker.n] - Tracker.ts[1] < CONFIG.Predict.MinSpan then
@@ -524,10 +543,15 @@ local function predictCrossing()
 	if flat.Magnitude < 1 then return nil, "공이 기준 위치에서 출발함" end
 	local nrm = flat.Unit
 	local p = anchor + nrm * CONFIG.Plate.Offset
-	local x, y, z = PMath.predictPlaneCrossing(Tracker.ts, Tracker.xs, Tracker.ys, Tracker.zs, Tracker.n,
-		p.X, p.Y, p.Z, nrm.X, nrm.Y, nrm.Z, CONFIG.Predict.MaxLookahead, CONFIG.Predict.MaxAccel)
+	local x, y, z, _, quad, x2, y2, z2 = PMath.predictPlaneCrossing(Tracker.ts, Tracker.xs, Tracker.ys, Tracker.zs, Tracker.n,
+		p.X, p.Y, p.Z, nrm.X, nrm.Y, nrm.Z, CONFIG.Predict.MaxLookahead, CONFIG.Predict.MaxAccel,
+		CONFIG.Predict.QuadSamples, Learned.x2, Learned.y2, Learned.z2)
 	if not x or x ~= x or y ~= y or z ~= z then return nil, "이쪽으로 오지 않음" end
-	return Vector3.new(x, y, z), nil
+	if quad then
+		Learned.x2, Learned.y2, Learned.z2, Learned.valid = x2, y2, z2, true
+		return Vector3.new(x, y, z), nil, "정밀"
+	end
+	return Vector3.new(x, y, z), nil, Learned.valid and "초기(이전 투구 곡선)" or "초기(직선)"
 end
 
 ----------------------------------------------------------------------------------------------------
@@ -974,8 +998,8 @@ RunService:BindToRenderStep(RENDER_STEP, Enum.RenderPriority.Camera.Value + 1, f
 	trackerSample(ball, Tracker.time)
 	if Tracker.startPos ~= segmentBefore then smoothWorld = nil end
 
-	local world, reason = predictCrossing()
-	espReason = reason or "예측 표시 중"
+	local world, reason, stage = predictCrossing()
+	espReason = reason or ("예측 표시 중 · " .. stage)
 	if world then
 		if smoothWorld then
 			smoothWorld = smoothWorld:Lerp(world, 1 - math.exp(-dt / CONFIG.Esp.SmoothTime))
