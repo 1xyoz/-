@@ -669,9 +669,13 @@ local function loadUiLibrary()
 	if type(existing) == "table" and not existing._dead and existing.Window and existing.ScreenGui then
 		return existing, false
 	end
-	local okGet, src = pcall(game.HttpGet, game, UI_URL)
+	print("[BaseballHelper] loading UI: " .. UI_URL)
+	local okGet, src = pcall(function() return game:HttpGet(UI_URL) end)
 	if not okGet or type(src) ~= "string" then
 		return nil, "HttpGet 실패: " .. tostring(src)
+	end
+	if type(loadstring) ~= "function" then
+		return nil, "이 실행기에 loadstring이 없음"
 	end
 	local chunk, err = loadstring(src)
 	if not chunk then
@@ -679,6 +683,7 @@ local function loadUiLibrary()
 		-- (syntax error at line 876); the part up to that return is the complete library.
 		local at = string.find(src, "\nreturn Library\n", 1, true)
 		if at then
+			print("[BaseballHelper] UI source has a syntax error (" .. tostring(err) .. "), loading its first part")
 			chunk, err = loadstring(string.sub(src, 1, at + 14))
 		end
 	end
@@ -692,6 +697,7 @@ local function loadUiLibrary()
 	return lib, true
 end
 
+print("[BaseballHelper] starting")
 local Ui, uiOwned = loadUiLibrary()
 if not Ui then
 	notify("UI 로드 실패: " .. tostring(uiOwned))
@@ -699,6 +705,7 @@ if not Ui then
 	error("[BaseballHelper] UI load failed: " .. tostring(uiOwned))
 end
 
+print("[BaseballHelper] UI ready (" .. (uiOwned and "loaded" or "reused") .. ")")
 local uiWindow = Ui:CreateWindow()
 local tab = uiWindow:AddTab("baseball")
 tab:ShowTab()
