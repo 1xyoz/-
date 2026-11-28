@@ -18,7 +18,7 @@ Claude 앱 ──HTTPS /mcp/<토큰>── delta-mcp (Render) ──HTTPS long-p
 1. 폰 브라우저로 https://render.com 가입 (GitHub 계정으로 로그인하면 저장소 연결이 쉬움).
 2. **New → Web Service** → 저장소 `1xyoz/-` 선택 후 아래처럼 입력:
    - Branch: `ccr-ae416451-m7nwzb`
-   - Root Directory: `delta-mcp`
+   - Root Directory: `mcp`
    - Build Command: `npm install && npm run build`
    - Start Command: `node dist/index.js`
    - Instance Type: Free
@@ -38,7 +38,7 @@ Claude 앱 ──HTTPS /mcp/<토큰>── delta-mcp (Render) ──HTTPS long-p
 ## 빌드 (PC)
 Node 20 이상.
 ```bash
-cd delta-mcp
+cd mcp
 npm install
 npm run build
 ```
@@ -49,7 +49,7 @@ npm run build
 
 Claude Code:
 ```bash
-claude mcp add delta-mcp --env DELTA_MCP_TOKEN=원하는토큰_8자이상 -- node C:/path/to/delta-mcp/dist/index.js
+claude mcp add delta-mcp --env DELTA_MCP_TOKEN=원하는토큰_8자이상 -- node C:/path/to/mcp/dist/index.js
 ```
 
 Claude Desktop (`claude_desktop_config.json`):
@@ -58,7 +58,7 @@ Claude Desktop (`claude_desktop_config.json`):
   "mcpServers": {
     "delta-mcp": {
       "command": "node",
-      "args": ["C:/path/to/delta-mcp/dist/index.js"],
+      "args": ["C:/path/to/mcp/dist/index.js"],
       "env": { "DELTA_MCP_TOKEN": "원하는토큰_8자이상" }
     }
   }

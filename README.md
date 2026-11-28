@@ -65,4 +65,4 @@ raw 링크는 저장소가 **Public**일 때만 동작함. private이면 `404: N
 - 수학 함수(피팅, 평면 교차, 화면 반지름, 점프 환산)는 Lua 5.5에서 합성 궤적으로 검증함. 실제 게임에서는 아직 검증 안 됨.
 
 ## 다른 도구
-- [`delta-mcp/`](delta-mcp/README.md): Delta 실행기용 MCP 서버. AI 클라이언트가 Roblox 안에서 Luau 실행, 인스턴스/프로퍼티 조회, 리모트 검색, 디컴파일, 출력 로그 확인.
+- [`mcp/`](mcp/README.md): Delta 실행기용 MCP 서버. AI 클라이언트가 Roblox 안에서 Luau 실행, 인스턴스/프로퍼티 조회, 리모트 검색, 디컴파일, 출력 로그 확인.
