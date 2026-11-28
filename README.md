@@ -12,7 +12,19 @@
 | 워크 스피드 / 점프력 | 매 프레임 값을 유지하고, 끄면 원래 값으로 복구. 게임이 JumpHeight를 쓰면 JumpPower를 높이로 환산해서 적용. |
 | 무한 점프 | 공중에서도 점프 입력 시 다시 점프. |
 
-RightShift로 메뉴를 숨기거나 보이고, 메뉴의 `–` 버튼으로 접을 수 있음. 다시 실행하면 이전 인스턴스가 먼저 정리됨.
+## UI
+메뉴는 [1xyoz-ui](https://github.com/1xyoz/1xyoz-ui) 라이브러리(`main.lua`)를 `HttpGet`으로 불러와서 `baseball` 탭에 만듦.
+허브 등이 이미 1xyoz UI를 띄워 둔 상태면 그 창에 탭만 추가하고, 종료 시 그 탭만 제거함.
+화면 왼쪽 위 `Toggle UI` 버튼이나 RightShift로 창을 숨기거나 보임. 다시 실행하면 이전 인스턴스가 먼저 정리됨.
+
+참고: 현재 1xyoz-ui `main.lua`는 876번째 줄부터 중복된 꼬리 코드가 남아 있어서 그대로는 컴파일되지 않음
+(`<eof> expected`). 이 스크립트는 첫 번째 `return Library`까지만 잘라서 불러오는 방식으로 우회함.
+
+## 실행
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/1xyoz/-/main/BaseballHelper.lua"))()
+```
+raw 링크는 **public 저장소**에서만 동작함. 저장소가 private이면 404가 나서 아무것도 뜨지 않음.
 
 ## 게임별 값 (현재 UNKNOWN)
 이 게임의 공과 홈플레이트 경로는 아직 확인되지 않음. 그래서 기본값은 **자동 감지**:

@@ -266,6 +266,7 @@ local Detector = {
 	lastScan = 0,
 	pathCache = nil,
 	pathRetryAt = 0,
+	statusAt = 0,
 	capWarned = false,
 }
 
@@ -514,193 +515,6 @@ local function applyMarkerStyle()
 end
 applyMarkerStyle()
 
-local COLORS = {
-	bg = Color3.fromRGB(24, 26, 32),
-	row = Color3.fromRGB(34, 37, 45),
-	text = Color3.fromRGB(230, 232, 238),
-	dim = Color3.fromRGB(150, 155, 168),
-	on = Color3.fromRGB(46, 170, 90),
-	off = Color3.fromRGB(80, 84, 96),
-	button = Color3.fromRGB(52, 96, 190),
-	danger = Color3.fromRGB(180, 60, 60),
-}
-
-local window = Instance.new("Frame")
-window.Name = "Window"
-window.Size = UDim2.fromOffset(270, 360)
-window.Position = UDim2.new(0, 20, 0.5, -180)
-window.BackgroundColor3 = COLORS.bg
-window.BorderSizePixel = 0
-window.Parent = gui
-Instance.new("UICorner", window).CornerRadius = UDim.new(0, 8)
-
-local titleBar = Instance.new("TextLabel")
-titleBar.Size = UDim2.new(1, 0, 0, 30)
-titleBar.BackgroundTransparency = 1
-titleBar.Text = "  Baseball Helper"
-titleBar.TextXAlignment = Enum.TextXAlignment.Left
-titleBar.Font = Enum.Font.GothamBold
-titleBar.TextSize = 14
-titleBar.TextColor3 = COLORS.text
-titleBar.Active = true
-titleBar.Parent = window
-
-local minimize = Instance.new("TextButton")
-minimize.Size = UDim2.fromOffset(30, 30)
-minimize.Position = UDim2.new(1, -30, 0, 0)
-minimize.BackgroundTransparency = 1
-minimize.Text = "–"
-minimize.Font = Enum.Font.GothamBold
-minimize.TextSize = 18
-minimize.TextColor3 = COLORS.text
-minimize.Parent = window
-
-local body = Instance.new("ScrollingFrame")
-body.Position = UDim2.fromOffset(8, 32)
-body.Size = UDim2.new(1, -16, 1, -40)
-body.BackgroundTransparency = 1
-body.BorderSizePixel = 0
-body.ScrollBarThickness = 4
-body.CanvasSize = UDim2.new()
-body.AutomaticCanvasSize = Enum.AutomaticSize.Y
-body.Parent = window
-local layout = Instance.new("UIListLayout")
-layout.Padding = UDim.new(0, 4)
-layout.SortOrder = Enum.SortOrder.LayoutOrder
-layout.Parent = body
-
-minimize.MouseButton1Click:Connect(function()
-	body.Visible = not body.Visible
-	window.Size = body.Visible and UDim2.fromOffset(270, 360) or UDim2.fromOffset(270, 30)
-end)
-
-do
-	local dragging, dragStart, startPos = false, nil, nil
-	track(titleBar.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging, dragStart, startPos = true, input.Position, window.Position
-			local c
-			c = input.Changed:Connect(function()
-				if input.UserInputState == Enum.UserInputState.End then
-					dragging = false
-					c:Disconnect()
-				end
-			end)
-		end
-	end))
-	track(UserInputService.InputChanged:Connect(function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			local d = input.Position - dragStart
-			window.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-		end
-	end))
-end
-
-local rowOrder = 0
-local function newRow(height)
-	rowOrder = rowOrder + 1
-	local row = Instance.new("Frame")
-	row.Size = UDim2.new(1, -4, 0, height or 30)
-	row.BackgroundColor3 = COLORS.row
-	row.BorderSizePixel = 0
-	row.LayoutOrder = rowOrder
-	row.Parent = body
-	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
-	return row
-end
-
-local function newLabel(parent, text, width)
-	local label = Instance.new("TextLabel")
-	label.Size = UDim2.new(width or 1, -10, 1, 0)
-	label.Position = UDim2.fromOffset(10, 0)
-	label.BackgroundTransparency = 1
-	label.Text = text
-	label.TextXAlignment = Enum.TextXAlignment.Left
-	label.Font = Enum.Font.Gotham
-	label.TextSize = 13
-	label.TextColor3 = COLORS.text
-	label.Parent = parent
-	return label
-end
-
-local function addHeader(text)
-	local row = newRow(22)
-	row.BackgroundTransparency = 1
-	local label = newLabel(row, text)
-	label.Font = Enum.Font.GothamBold
-	label.TextColor3 = COLORS.dim
-	label.TextSize = 12
-end
-
-local function addToggle(text, onChange)
-	local row = newRow()
-	newLabel(row, text, 0.7)
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.fromOffset(54, 22)
-	btn.Position = UDim2.new(1, -60, 0.5, -11)
-	btn.BorderSizePixel = 0
-	btn.Font = Enum.Font.GothamBold
-	btn.TextSize = 12
-	btn.TextColor3 = COLORS.text
-	btn.Parent = row
-	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
-	local value = false
-	local function render()
-		btn.Text = value and "ON" or "OFF"
-		btn.BackgroundColor3 = value and COLORS.on or COLORS.off
-	end
-	render()
-	btn.MouseButton1Click:Connect(function()
-		value = not value
-		render()
-		onChange(value)
-	end)
-	return function(v)
-		value = v
-		render()
-	end
-end
-
-local function addNumber(text, get, set, lo, hi)
-	local row = newRow()
-	newLabel(row, text, 0.7)
-	local box = Instance.new("TextBox")
-	box.Size = UDim2.fromOffset(64, 22)
-	box.Position = UDim2.new(1, -70, 0.5, -11)
-	box.BackgroundColor3 = COLORS.bg
-	box.BorderSizePixel = 0
-	box.Font = Enum.Font.Gotham
-	box.TextSize = 13
-	box.TextColor3 = COLORS.text
-	box.ClearTextOnFocus = false
-	box.Text = tostring(get())
-	box.Parent = row
-	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 5)
-	box.FocusLost:Connect(function()
-		local v = tonumber(box.Text)
-		if v and v == v then
-			set(PMath.clamp(v, lo, hi))
-		end
-		box.Text = tostring(get())
-	end)
-end
-
-local function addButton(text, color, onClick)
-	local row = newRow()
-	row.BackgroundTransparency = 1
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.fromScale(1, 1)
-	btn.BackgroundColor3 = color
-	btn.BorderSizePixel = 0
-	btn.Font = Enum.Font.GothamBold
-	btn.TextSize = 13
-	btn.TextColor3 = COLORS.text
-	btn.Text = text
-	btn.Parent = row
-	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-	btn.MouseButton1Click:Connect(onClick)
-end
-
 ----------------------------------------------------------------------------------------------------
 -- Movement features
 ----------------------------------------------------------------------------------------------------
@@ -843,46 +657,130 @@ end
 -- Build menu
 ----------------------------------------------------------------------------------------------------
 
+local UI_URL = "https://raw.githubusercontent.com/1xyoz/1xyoz-ui/main/main.lua"
+local UI_IDS = {
+	"BH_BallEsp", "BH_EspTransparency", "BH_EspColor", "BH_Fly", "BH_FlySpeed",
+	"BH_WalkSpeed", "BH_WalkSpeedValue", "BH_InfJump", "BH_JumpPower", "BH_JumpPowerValue",
+}
+
+-- Returns library, ownsLibrary  or  nil, errorText.
+local function loadUiLibrary()
+	local existing = genv.OneXyozUILibrary
+	if type(existing) == "table" and not existing._dead and existing.Window and existing.ScreenGui then
+		return existing, false
+	end
+	local okGet, src = pcall(game.HttpGet, game, UI_URL)
+	if not okGet or type(src) ~= "string" then
+		return nil, "HttpGet 실패: " .. tostring(src)
+	end
+	local chunk, err = loadstring(src)
+	if not chunk then
+		-- 1xyoz-ui main.lua currently has a duplicated tail after its first `return Library`
+		-- (syntax error at line 876); the part up to that return is the complete library.
+		local at = string.find(src, "\nreturn Library\n", 1, true)
+		if at then
+			chunk, err = loadstring(string.sub(src, 1, at + 14))
+		end
+	end
+	if not chunk then
+		return nil, "UI 컴파일 실패: " .. tostring(err)
+	end
+	local okRun, lib = pcall(chunk)
+	if not okRun or type(lib) ~= "table" or type(lib.CreateWindow) ~= "function" then
+		return nil, "UI 실행 실패: " .. tostring(lib)
+	end
+	return lib, true
+end
+
+local Ui, uiOwned = loadUiLibrary()
+if not Ui then
+	notify("UI 로드 실패: " .. tostring(uiOwned))
+	gui:Destroy()
+	error("[BaseballHelper] UI load failed: " .. tostring(uiOwned))
+end
+
+local uiWindow = Ui:CreateWindow()
+local tab = uiWindow:AddTab("baseball")
+tab:ShowTab()
+
 local function unload() end -- replaced below; referenced by the Unload button
 
-addHeader("공")
-addToggle("Ball ESP (예측 위치)", function(v)
-	State.BallEsp = v
-	if not v then marker.Visible = false end
-end)
-addNumber("ESP 투명도 (0~1)", function() return CONFIG.Esp.Transparency end, function(v)
-	CONFIG.Esp.Transparency = v
-	applyMarkerStyle()
-end, 0, 1)
-addButton("공으로 텔레포트", COLORS.button, teleportToBall)
-addButton("공 스캔 (F9 콘솔 출력)", COLORS.off, printScan)
+local ballBox = tab:AddLeftGroupbox("Ball")
+ballBox:AddToggle("BH_BallEsp", {
+	Text = "Ball ESP (예측 위치)",
+	Callback = function(v)
+		State.BallEsp = v
+		if not v then marker.Visible = false end
+	end,
+})
+ballBox:AddSlider("BH_EspTransparency", {
+	Text = "ESP 투명도", Min = 0, Max = 1, Rounding = 2, Default = CONFIG.Esp.Transparency,
+	Callback = function(v)
+		CONFIG.Esp.Transparency = v
+		applyMarkerStyle()
+	end,
+})
+ballBox:AddColorPicker("BH_EspColor", {
+	Text = "ESP 색", Default = CONFIG.Esp.Color,
+	Callback = function(c)
+		CONFIG.Esp.Color = c
+		applyMarkerStyle()
+	end,
+})
+ballBox:AddDivider()
+ballBox:AddButton("공으로 텔레포트", teleportToBall)
+ballBox:AddButton("공 스캔 (F9 콘솔)", printScan)
+local ballStatus = ballBox:AddLabel("공: 찾는 중")
 
-addHeader("이동")
-local setFlyToggle = addToggle("Fly (Space 위 / Ctrl 아래)", function(v)
-	State.Fly = v
-	if not v then destroyFlyObjects() end
-end)
-addNumber("Fly 속도", function() return CONFIG.Movement.FlySpeed end, function(v)
-	CONFIG.Movement.FlySpeed = v
-end, 1, 500)
-addToggle("워크 스피드", function(v)
-	State.WalkSpeed = v
-	if not v then restoreWalk() end
-end)
-addNumber("워크 스피드 값", function() return CONFIG.Movement.WalkSpeed end, function(v)
-	CONFIG.Movement.WalkSpeed = v
-end, 0, 500)
-addToggle("무한 점프", function(v)
-	State.InfJump = v
-end)
-addToggle("점프력 증가", function(v)
-	State.JumpPower = v
-	if not v then restoreJump() end
-end)
-addNumber("점프력 값", function() return CONFIG.Movement.JumpPower end, function(v)
-	CONFIG.Movement.JumpPower = v
-end, 0, 1000)
-addButton("스크립트 종료 (Unload)", COLORS.danger, function() unload() end)
+local moveBox = tab:AddRightGroupbox("Movement")
+moveBox:AddToggle("BH_Fly", {
+	Text = "Fly (Space 위 / Ctrl 아래)",
+	Callback = function(v)
+		State.Fly = v
+		if not v then destroyFlyObjects() end
+	end,
+})
+moveBox:AddSlider("BH_FlySpeed", {
+	Text = "Fly 속도", Min = 10, Max = 300, Default = CONFIG.Movement.FlySpeed,
+	Callback = function(v) CONFIG.Movement.FlySpeed = v end,
+})
+moveBox:AddDivider()
+moveBox:AddToggle("BH_WalkSpeed", {
+	Text = "워크 스피드",
+	Callback = function(v)
+		State.WalkSpeed = v
+		if not v then restoreWalk() end
+	end,
+})
+moveBox:AddSlider("BH_WalkSpeedValue", {
+	Text = "워크 스피드 값", Min = 16, Max = 300, Default = CONFIG.Movement.WalkSpeed,
+	Callback = function(v) CONFIG.Movement.WalkSpeed = v end,
+})
+moveBox:AddDivider()
+moveBox:AddToggle("BH_InfJump", {
+	Text = "무한 점프",
+	Callback = function(v) State.InfJump = v end,
+})
+moveBox:AddToggle("BH_JumpPower", {
+	Text = "점프력 증가",
+	Callback = function(v)
+		State.JumpPower = v
+		if not v then restoreJump() end
+	end,
+})
+moveBox:AddSlider("BH_JumpPowerValue", {
+	Text = "점프력 값", Min = 50, Max = 500, Default = CONFIG.Movement.JumpPower,
+	Callback = function(v) CONFIG.Movement.JumpPower = v end,
+})
+
+local scriptBox = tab:AddRightGroupbox("Script")
+scriptBox:AddLabel("RightShift: 메뉴 숨기기/보이기")
+scriptBox:AddButton("스크립트 종료 (Unload)", function() unload() end)
+
+local function updateBallStatus()
+	local ball = getBall()
+	ballStatus:SetText("공: " .. (ball and ball.Name or "없음 (투구 중 다시 확인)"))
+end
 
 ----------------------------------------------------------------------------------------------------
 -- Main loops
@@ -896,6 +794,10 @@ track(RunService.Heartbeat:Connect(function(dt)
 	Detector.time = Detector.time + dt
 	if CONFIG.Ball.Path == "" and Detector.time - Detector.lastScan >= CONFIG.Ball.ScanInterval then
 		scanMovers(Detector.time)
+	end
+	if Detector.time >= Detector.statusAt then
+		Detector.statusAt = Detector.time + 0.5
+		updateBallStatus()
 	end
 
 	local _, hum = getCharacterParts()
@@ -965,7 +867,7 @@ end))
 track(UserInputService.InputBegan:Connect(function(input, processed)
 	if processed then return end
 	if input.KeyCode == CONFIG.Keys.ToggleGui then
-		window.Visible = not window.Visible
+		uiWindow:Toggle()
 	end
 end))
 
@@ -976,7 +878,6 @@ unload = function()
 	if State.Fly then
 		State.Fly = false
 		destroyFlyObjects()
-		setFlyToggle(false)
 	end
 	if State.WalkSpeed then State.WalkSpeed = false; restoreWalk() end
 	if State.JumpPower then State.JumpPower = false; restoreJump() end
@@ -984,9 +885,34 @@ unload = function()
 		pcall(function() c:Disconnect() end)
 	end
 	gui:Destroy()
+	if uiOwned then
+		pcall(function() Ui:Unload() end)
+	else
+		-- Shared library (e.g. loaded by the hub): remove only this script's tab and widgets.
+		pcall(function()
+			for i, t in ipairs(uiWindow.Tabs) do
+				if t == tab then
+					table.remove(uiWindow.Tabs, i)
+					break
+				end
+			end
+			tab.Button:Destroy()
+			tab.Page:Destroy()
+			for _, id in ipairs(UI_IDS) do
+				Ui.Toggles[id] = nil
+				Ui.Options[id] = nil
+			end
+			if uiWindow.Tabs[1] then uiWindow:ShowTab(uiWindow.Tabs[1]) end
+		end)
+	end
 	if genv.BaseballHelperUnload == unload then genv.BaseballHelperUnload = nil end
 	print("[BaseballHelper] unloaded")
 end
 genv.BaseballHelperUnload = unload
 
-notify("로드 완료. RightShift로 메뉴 숨기기/보이기.")
+-- If the UI library is unloaded or replaced from elsewhere, stop the features too.
+track(Ui.ScreenGui.AncestryChanged:Connect(function(_, parent)
+	if parent == nil then unload() end
+end))
+
+notify("로드 완료. baseball 탭 / RightShift로 메뉴 숨기기·보이기.")
