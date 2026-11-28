@@ -13,8 +13,9 @@
 | 무한 점프 | 공중에서도 점프 입력 시 다시 점프. |
 
 ## UI
-메뉴는 [1xyoz-ui](https://github.com/1xyoz/1xyoz-ui) 라이브러리(`main.lua`)를 `HttpGet`으로 불러와서 `baseball` 탭에 만듦.
-허브 등이 이미 1xyoz UI를 띄워 둔 상태면 그 창에 탭만 추가하고, 종료 시 그 탭만 제거함.
+메뉴는 [1xyoz-ui](https://github.com/1xyoz/1xyoz-ui) 라이브러리(`main.lua`)를 `HttpGet`으로 불러와서 `main` 탭에 그룹(Ball / Movement / Script)으로 넣음.
+허브 등이 이미 1xyoz UI를 띄워 둔 상태면 그 창의 main 탭에 그룹만 추가하고, 종료 시 그 그룹만 제거함.
+**공 고정**: 투구 중 `공 스캔`을 누르면 움직인 파트 이름이 목록에 들어가고, 고르면 그 이름의 파트만 공으로 추적함.
 화면 왼쪽 위 `Toggle UI` 버튼이나 RightShift로 창을 숨기거나 보임. 다시 실행하면 이전 인스턴스가 먼저 정리됨.
 
 참고: 현재 1xyoz-ui `main.lua`는 876번째 줄부터 중복된 꼬리 코드가 남아 있어서 그대로는 컴파일되지 않음
@@ -22,9 +23,9 @@
 
 ## 실행
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/1xyoz/-/main/BaseballHelper.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/1xyoz/1xyoz-HUB/main/baseball.lua"))()
 ```
-raw 링크는 **public 저장소**에서만 동작함. 저장소가 private이면 404가 나서 아무것도 뜨지 않음.
+공개 저장소 `1xyoz-HUB`의 `baseball.lua`가 이 파일의 복사본임. 스크립트를 고치면 그 파일도 같이 갱신해야 링크에 반영됨.
 
 ## 게임별 값 (현재 UNKNOWN)
 이 게임의 공과 홈플레이트 경로는 아직 확인되지 않음. 그래서 기본값은 **자동 감지**:
