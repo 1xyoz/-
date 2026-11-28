@@ -51,6 +51,19 @@ local CONFIG = {
 		HighlightColor = Color3.fromRGB(255, 220, 0),
 		HighlightFillTransparency = 0.4,
 	},
+	PreEsp = {
+		-- Pre-release pitch location. Which remote/argument carries it is NOT known for this game; it is
+		-- learned at runtime by comparing data received before release with where the ball crossed.
+		Window = 6,           -- s before release in which received data is considered
+		MaxError = 1.5,       -- studs (in the plate plane) a candidate may be off from the actual crossing
+		MinPitches = 3,       -- pitches a candidate must match before it is used
+		MinMove = 0.2,        -- studs; a candidate must change between pitches (rejects fixed points)
+		MaxVectors = 16,      -- vectors extracted per event
+		MaxLog = 400,         -- events kept
+		HoldTime = 8,         -- s a received target stays on screen without a pitch
+		Color = Color3.fromRGB(255, 60, 220),
+		SaveFile = "BaseballHelper_pitchkey.txt",
+	},
 	Teleport = {
 		HeightOffset = 3,     -- studs above the ball
 	},
@@ -245,6 +258,8 @@ end
 local State = {
 	BallEsp = false,
 	BallHighlight = true,
+	PitchLearn = true,
+	PreEsp = true,
 	Fly = false,
 	WalkSpeed = false,
 	InfJump = false,
@@ -549,9 +564,225 @@ local function predictCrossing()
 	if not x or x ~= x or y ~= y or z ~= z then return nil, "이쪽으로 오지 않음" end
 	if quad then
 		Learned.x2, Learned.y2, Learned.z2, Learned.valid = x2, y2, z2, true
-		return Vector3.new(x, y, z), nil, "정밀"
+		return Vector3.new(x, y, z), nil, "정밀", nrm
 	end
-	return Vector3.new(x, y, z), nil, Learned.valid and "초기(이전 투구 곡선)" or "초기(직선)"
+	return Vector3.new(x, y, z), nil, Learned.valid and "초기(이전 투구 곡선)" or "초기(직선)", nrm
+end
+
+----------------------------------------------------------------------------------------------------
+-- Pitch data learning (pre-release location)
+----------------------------------------------------------------------------------------------------
+-- The location can be shown before the throw only if the client receives it before the throw. Every
+-- RemoteEvent / Vector3Value / CFrameValue / newly created part is recorded; after each pitch, the vectors
+-- seen shortly before release are compared (in the plate plane) with where the ball actually crossed.
+-- A source that matches MinPitches pitches and changes between pitches becomes the learned key.
+
+local Spy = {
+	conns = {}, hooked = {}, log = {},
+	stats = {},          -- [key] = { n, sum, last = Vector3, moved = bool }
+	pitches = 0,
+	learnedKey = nil, learnedErr = nil,
+	preTarget = nil, preAt = -math.huge,
+	release = nil, refined = nil, refinedNormal = nil, lastReport = "",
+	planeNormal = nil,   -- plate-plane normal of the last evaluated pitch (pitch direction)
+}
+
+local function collectVectors(value, path, out, depth)
+	if #out >= CONFIG.PreEsp.MaxVectors then return end
+	local kind = typeof(value)
+	if kind == "Vector3" then
+		out[#out + 1] = { path, value }
+	elseif kind == "CFrame" then
+		out[#out + 1] = { path, value.Position }
+	elseif kind == "table" and depth < 3 then
+		local count = 0
+		for k, v in pairs(value) do
+			count = count + 1
+			if count > 64 then break end
+			collectVectors(v, path .. "." .. tostring(k), out, depth + 1)
+		end
+	end
+end
+
+local function dumpValue(value, depth)
+	local kind = typeof(value)
+	if kind == "number" then return string.format("%.3g", value) end
+	if kind == "string" then return string.format("%q", string.sub(value, 1, 24)) end
+	if kind == "Vector3" then return string.format("V3(%.2f,%.2f,%.2f)", value.X, value.Y, value.Z) end
+	if kind == "Vector2" then return string.format("V2(%.2f,%.2f)", value.X, value.Y) end
+	if kind == "CFrame" then local p = value.Position return string.format("CF(%.2f,%.2f,%.2f)", p.X, p.Y, p.Z) end
+	if kind == "Instance" then return value.ClassName .. ":" .. value.Name end
+	if kind == "table" then
+		if depth >= 2 then return "{...}" end
+		local parts, count = {}, 0
+		for k, v in pairs(value) do
+			count = count + 1
+			if count > 8 then parts[#parts + 1] = "..." break end
+			parts[#parts + 1] = tostring(k) .. "=" .. dumpValue(v, depth + 1)
+		end
+		return "{" .. table.concat(parts, ",") .. "}"
+	end
+	return tostring(value)
+end
+
+local function spyRecord(source, vectors, args, argc)
+	local now = Detector.time
+	local log = Spy.log
+	log[#log + 1] = { time = now, source = source, vectors = vectors, args = args, argc = argc }
+	while #log > 0 and (#log > CONFIG.PreEsp.MaxLog or now - log[1].time > CONFIG.PreEsp.Window + 4) do
+		table.remove(log, 1)
+	end
+	if Spy.learnedKey then
+		for _, pv in ipairs(vectors) do
+			if source .. "#" .. pv[1] == Spy.learnedKey then
+				Spy.preTarget, Spy.preAt = pv[2], now
+			end
+		end
+	end
+end
+
+local function spyHook(inst)
+	if Spy.hooked[inst] then return end
+	local ok, path = pcall(function() return inst:GetFullName() end)
+	if not ok then return end
+	if inst:IsA("RemoteEvent") or inst:IsA("UnreliableRemoteEvent") then
+		Spy.hooked[inst] = true
+		Spy.conns[#Spy.conns + 1] = inst.OnClientEvent:Connect(function(...)
+			local argc = select("#", ...)
+			local args, vectors = { ... }, {}
+			for i = 1, math.min(argc, 8) do
+				collectVectors(args[i], "arg" .. i, vectors, 0)
+			end
+			spyRecord("remote:" .. path, vectors, args, argc)
+		end)
+	elseif inst:IsA("Vector3Value") or inst:IsA("CFrameValue") then
+		Spy.hooked[inst] = true
+		Spy.conns[#Spy.conns + 1] = inst.Changed:Connect(function(v)
+			local vectors = {}
+			collectVectors(v, "value", vectors, 0)
+			spyRecord("value:" .. path, vectors, { v }, 1)
+		end)
+	end
+end
+
+local function spyOnAdded(inst)
+	spyHook(inst)
+	if inst:IsA("BasePart") and inst:IsDescendantOf(workspace) then
+		spyRecord("newpart:" .. inst.Name, { { "pos", inst.Position } }, { inst }, 1)
+	end
+end
+
+local function spyStop()
+	for _, c in ipairs(Spy.conns) do pcall(function() c:Disconnect() end) end
+	Spy.conns, Spy.hooked = {}, {}
+end
+
+local function spyStart()
+	spyStop()
+	local ok, all = pcall(function() return game:GetDescendants() end)
+	if ok then
+		for _, inst in ipairs(all) do pcall(spyHook, inst) end
+	end
+	Spy.conns[#Spy.conns + 1] = game.DescendantAdded:Connect(function(inst) pcall(spyOnAdded, inst) end)
+end
+
+local function saveLearnedKey()
+	if type(writefile) == "function" and Spy.learnedKey then
+		pcall(writefile, CONFIG.PreEsp.SaveFile, Spy.learnedKey)
+	end
+end
+
+local function loadLearnedKey()
+	if type(isfile) == "function" and type(readfile) == "function" then
+		local ok, exists = pcall(isfile, CONFIG.PreEsp.SaveFile)
+		if ok and exists then
+			local ok2, key = pcall(readfile, CONFIG.PreEsp.SaveFile)
+			if ok2 and type(key) == "string" and key ~= "" then Spy.learnedKey = key end
+		end
+	end
+end
+
+-- Called when a tracked pitch ends; crossing is the refined plate-plane crossing, normal the plane normal.
+local function spyEvaluatePitch(releaseTime, crossing, normal)
+	local latest = {}
+	for _, e in ipairs(Spy.log) do
+		if e.time >= releaseTime - CONFIG.PreEsp.Window and e.time <= releaseTime + 0.1 then
+			for _, pv in ipairs(e.vectors) do
+				latest[e.source .. "#" .. pv[1]] = pv[2]
+			end
+		end
+	end
+	for key, v in pairs(latest) do
+		local d = v - crossing
+		local planar = (d - normal * d:Dot(normal)).Magnitude
+		local st = Spy.stats[key]
+		if not st then
+			st = { n = 0, sum = 0, last = v, moved = false }
+			Spy.stats[key] = st
+		elseif (v - st.last).Magnitude > CONFIG.PreEsp.MinMove then
+			st.moved = true
+		end
+		st.last = v
+		if planar <= CONFIG.PreEsp.MaxError then
+			st.n = st.n + 1
+			st.sum = st.sum + planar
+		else
+			st.n, st.sum = 0, 0 -- must match consecutive pitches
+		end
+	end
+	Spy.pitches = Spy.pitches + 1
+	Spy.planeNormal = normal
+
+	local bestKey, bestErr = nil, math.huge
+	for key, st in pairs(Spy.stats) do
+		if st.n >= CONFIG.PreEsp.MinPitches and st.moved and st.sum / st.n < bestErr then
+			bestKey, bestErr = key, st.sum / st.n
+		end
+	end
+	if bestKey and bestKey ~= Spy.learnedKey then
+		Spy.learnedKey, Spy.learnedErr = bestKey, bestErr
+		saveLearnedKey()
+		notify("투구 위치 데이터를 찾았어: " .. bestKey)
+	elseif bestKey then
+		Spy.learnedErr = bestErr
+	end
+
+	-- report: candidate stats and everything received in the 3 s before this release
+	local lines = { string.format("BaseballHelper pitch report · pitches %d · learned %s",
+		Spy.pitches, tostring(Spy.learnedKey)) }
+	lines[#lines + 1] = string.format("crossing %s", dumpValue(crossing, 0))
+	local ranked = {}
+	for key, st in pairs(Spy.stats) do ranked[#ranked + 1] = { key = key, st = st } end
+	table.sort(ranked, function(a, b)
+		if a.st.n ~= b.st.n then return a.st.n > b.st.n end
+		return a.key < b.key
+	end)
+	for i = 1, math.min(#ranked, 8) do
+		local r = ranked[i]
+		lines[#lines + 1] = string.format("cand %s n=%d err=%.2f moved=%s last=%s", r.key, r.st.n,
+			r.st.n > 0 and r.st.sum / r.st.n or -1, tostring(r.st.moved), dumpValue(r.st.last, 0))
+	end
+	-- everything received in the 3 s before release, one line per source (count + last arguments)
+	local bySource, order = {}, {}
+	for _, e in ipairs(Spy.log) do
+		if e.time >= releaseTime - 3 and e.time <= releaseTime + 0.1 then
+			local g = bySource[e.source]
+			if not g then
+				g = { count = 0 }
+				bySource[e.source] = g
+				order[#order + 1] = e.source
+			end
+			g.count, g.last = g.count + 1, e
+		end
+	end
+	for i = 1, math.min(#order, 30) do
+		local g = bySource[order[i]]
+		local args = {}
+		for k = 1, math.min(g.last.argc, 6) do args[#args + 1] = dumpValue(g.last.args[k], 0) end
+		lines[#lines + 1] = string.format("%s x%d last %+.2fs (%s)", order[i], g.count,
+			g.last.time - releaseTime, table.concat(args, ", "))
+	end
+	Spy.lastReport = table.concat(lines, "\n")
 end
 
 ----------------------------------------------------------------------------------------------------
@@ -596,6 +827,14 @@ ballHighlight.OutlineTransparency = 0
 ballHighlight.Enabled = false
 ballHighlight.Parent = gui.Parent or gui
 
+local preMarker = Instance.new("Frame")
+preMarker.Name = "PreReleaseTarget"
+preMarker.AnchorPoint = Vector2.new(0.5, 0.5)
+preMarker.BorderSizePixel = 0
+preMarker.Visible = false
+preMarker.Parent = gui
+Instance.new("UICorner", preMarker).CornerRadius = UDim.new(1, 0)
+
 local function applyMarkerStyle()
 	marker.BackgroundColor3 = CONFIG.Esp.Color
 	marker.BackgroundTransparency = CONFIG.Esp.Transparency
@@ -604,6 +843,8 @@ local function applyMarkerStyle()
 	ballHighlight.FillColor = CONFIG.Esp.HighlightColor
 	ballHighlight.OutlineColor = CONFIG.Esp.HighlightColor
 	ballHighlight.FillTransparency = CONFIG.Esp.HighlightFillTransparency
+	preMarker.BackgroundColor3 = CONFIG.PreEsp.Color
+	preMarker.BackgroundTransparency = CONFIG.Esp.Transparency
 end
 applyMarkerStyle()
 
@@ -751,7 +992,7 @@ end
 
 local UI_URL = "https://raw.githubusercontent.com/1xyoz/1xyoz-ui/main/main.lua"
 local UI_IDS = {
-	"BH_BallEsp", "BH_BallHighlight", "BH_BallLock", "BH_EspTransparency", "BH_EspColor", "BH_Fly", "BH_FlySpeed",
+	"BH_BallEsp", "BH_BallHighlight", "BH_BallLock", "BH_PitchLearn", "BH_PreEsp", "BH_EspTransparency", "BH_EspColor", "BH_Fly", "BH_FlySpeed",
 	"BH_WalkSpeed", "BH_WalkSpeedValue", "BH_InfJump", "BH_JumpPower", "BH_JumpPowerValue",
 }
 
@@ -868,6 +1109,37 @@ ballBox:AddButton("공 스캔 (목록 갱신)", function()
 end)
 local ballStatus = ballBox:AddLabel("공: 찾는 중")
 
+local preBox = tab:AddLeftGroupbox("던지기 전 위치")
+preBox:AddToggle("BH_PitchLearn", {
+	Text = "투구 데이터 학습", Default = State.PitchLearn,
+	Callback = function(v)
+		State.PitchLearn = v
+		if v then spyStart() else spyStop() end
+	end,
+})
+preBox:AddToggle("BH_PreEsp", {
+	Text = "던지기 전 위치 표시", Default = State.PreEsp,
+	Callback = function(v)
+		State.PreEsp = v
+		if not v then preMarker.Visible = false end
+	end,
+})
+local preStatus = preBox:AddLabel("학습: 대기 중 (Ball ESP를 켜고 투구를 받아 줘)")
+preBox:AddButton("학습 결과 복사", function()
+	local report = Spy.lastReport ~= "" and Spy.lastReport or "아직 끝난 투구가 없음"
+	print(report)
+	if type(setclipboard) == "function" and pcall(setclipboard, report) then
+		notify("학습 결과를 클립보드에 복사했어. 그대로 붙여넣어 보내 줘.")
+	else
+		notify("클립보드를 못 써서 콘솔에 출력했어.")
+	end
+end)
+preBox:AddButton("학습 초기화", function()
+	Spy.stats, Spy.pitches, Spy.learnedKey, Spy.learnedErr, Spy.preTarget = {}, 0, nil, nil, nil
+	if type(writefile) == "function" then pcall(writefile, CONFIG.PreEsp.SaveFile, "") end
+	notify("투구 학습을 초기화했어.")
+end)
+
 local moveBox = tab:AddRightGroupbox("Movement")
 moveBox:AddToggle("BH_Fly", {
 	Text = "Fly (카메라 방향으로 이동)",
@@ -923,11 +1195,24 @@ local function updateBallStatus()
 	ballStatus:SetText(string.format("공: %s · 샘플 %d · %s", ball.Name, Tracker.n, espReason))
 end
 
+local function updatePreStatus()
+	if not State.PitchLearn and not Spy.learnedKey then
+		preStatus:SetText("학습: 꺼짐")
+	elseif Spy.learnedKey then
+		preStatus:SetText(string.format("찾음 · %s%s", Spy.learnedKey,
+			Spy.learnedErr and string.format(" · 오차 %.2f", Spy.learnedErr) or " · 저장된 값"))
+	else
+		preStatus:SetText(string.format("학습 중 · 투구 %d개 확인 · 아직 못 찾음", Spy.pitches))
+	end
+end
+
 ----------------------------------------------------------------------------------------------------
 -- Main loops
 ----------------------------------------------------------------------------------------------------
 
 rebuildCandidates()
+loadLearnedKey()
+if State.PitchLearn then spyStart() end
 track(workspace.DescendantAdded:Connect(addCandidate))
 track(workspace.DescendantRemoving:Connect(removeCandidate))
 
@@ -940,6 +1225,7 @@ track(RunService.Heartbeat:Connect(function(dt)
 	if Detector.time >= Detector.statusAt then
 		Detector.statusAt = Detector.time + 0.5
 		updateBallStatus()
+		updatePreStatus()
 	end
 
 	local _, hum = getCharacterParts()
@@ -972,16 +1258,54 @@ local function hideEsp()
 	smoothWorld = nil
 end
 
+-- A tracked pitch ended: learn from it and drop the pre-release target that belonged to it.
+local function endPitchSegment()
+	if Spy.release and Spy.refined then
+		if State.PitchLearn then spyEvaluatePitch(Spy.release, Spy.refined, Spy.refinedNormal) end
+		Spy.preTarget = nil
+	end
+	Spy.release, Spy.refined, Spy.refinedNormal = nil, nil, nil
+end
+
+local function drawPreTarget(cam)
+	local target = Spy.preTarget
+	if not (State.PreEsp and target and Detector.time - Spy.preAt <= CONFIG.PreEsp.HoldTime) or marker.Visible then
+		preMarker.Visible = false
+		return
+	end
+	-- The received point may sit at another depth (e.g. at the glove); draw it where it meets the plate plane.
+	local anchor = getAnchorPosition()
+	local n = Spy.planeNormal
+	if anchor and n then
+		local planePoint = anchor + n * CONFIG.Plate.Offset
+		target = target - n * (target - planePoint):Dot(n)
+	end
+	local vp = cam:WorldToViewportPoint(target)
+	if vp.Z <= 0 then
+		preMarker.Visible = false
+		return
+	end
+	local r = PMath.clamp(PMath.screenRadius(0.5, vp.Z, cam.ViewportSize.Y, cam.FieldOfView) * CONFIG.Esp.RadiusScale,
+		CONFIG.Esp.MinRadiusPx, CONFIG.Esp.MaxRadiusPx)
+	preMarker.Position = UDim2.fromOffset(vp.X, vp.Y)
+	preMarker.Size = UDim2.fromOffset(r * 2, r * 2)
+	preMarker.Visible = true
+end
+
 -- Bound right after the camera step so the 2D marker is projected with this frame's camera.
 RunService:BindToRenderStep(RENDER_STEP, Enum.RenderPriority.Camera.Value + 1, function(dt)
 	Tracker.time = Tracker.time + dt
-	if not State.BallEsp then
+	local cam = workspace.CurrentCamera
+	if not State.BallEsp or not cam then
 		espReason = "ESP 꺼짐"
+		preMarker.Visible = false
 		return
 	end
+	drawPreTarget(cam)
 	local ball = getBall()
-	local cam = workspace.CurrentCamera
-	if not ball or not cam then
+	if not ball then
+		if Tracker.startPos then endPitchSegment() end
+		trackerReset(nil)
 		hideEsp()
 		espReason = "공 없음"
 		return
@@ -996,10 +1320,17 @@ RunService:BindToRenderStep(RENDER_STEP, Enum.RenderPriority.Camera.Value + 1, f
 
 	local segmentBefore = Tracker.startPos
 	trackerSample(ball, Tracker.time)
-	if Tracker.startPos ~= segmentBefore then smoothWorld = nil end
+	if Tracker.startPos ~= segmentBefore then
+		smoothWorld = nil
+		if segmentBefore then endPitchSegment() end
+		if Tracker.startPos then Spy.release = Detector.time end
+	end
 
-	local world, reason, stage = predictCrossing()
+	local world, reason, stage, normal = predictCrossing()
 	espReason = reason or ("예측 표시 중 · " .. stage)
+	if world and stage == "정밀" then
+		Spy.refined, Spy.refinedNormal = world, normal
+	end
 	if world then
 		if smoothWorld then
 			smoothWorld = smoothWorld:Lerp(world, 1 - math.exp(-dt / CONFIG.Esp.SmoothTime))
@@ -1056,6 +1387,7 @@ unload = function()
 		pcall(function() c:Disconnect() end)
 	end
 	pcall(function() RunService:UnbindFromRenderStep(RENDER_STEP) end)
+	spyStop()
 	ballHighlight:Destroy()
 	gui:Destroy()
 	if uiOwned then
