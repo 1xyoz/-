@@ -1043,6 +1043,61 @@ local uiWindow = Ui:CreateWindow()
 local tab = uiWindow:AddTab("main")
 tab:ShowTab()
 
+-- 1xyoz-ui pins its window to the screen centre (it resets Holder.Position on every change). To make it
+-- movable without editing the library, the holder is placed in a zero-size anchor frame and the anchor
+-- is dragged by the title bar instead.
+local Drag = { anchor = nil, handle = nil, holder = nil, screen = nil, input = nil }
+do
+	local holder, screen = uiWindow.Holder, Ui.ScreenGui
+	if typeof(holder) == "Instance" and typeof(screen) == "Instance" then
+		local anchor = Instance.new("Frame")
+		anchor.Name = "BH_DragAnchor"
+		anchor.BackgroundTransparency = 1
+		anchor.BorderSizePixel = 0
+		anchor.Size = UDim2.fromOffset(0, 0)
+		anchor.Position = UDim2.fromScale(0.5, 0.5)
+		anchor.Parent = screen
+		holder.Parent = anchor
+
+		local handle = Instance.new("Frame")
+		handle.Name = "BH_DragHandle"
+		handle.BackgroundTransparency = 1
+		handle.BorderSizePixel = 0
+		handle.Active = true
+		handle.Size = UDim2.new(1, -60, 0, 34) -- title bar, leaving the minimize/close buttons free
+		handle.ZIndex = 50
+		handle.Parent = holder
+		Drag.anchor, Drag.handle, Drag.holder, Drag.screen = anchor, handle, holder, screen
+
+		local startPos, startOffset
+		track(handle.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				Drag.input = input
+				startPos = input.Position
+				startOffset = Vector2.new(anchor.Position.X.Offset, anchor.Position.Y.Offset)
+			end
+		end))
+		track(UserInputService.InputChanged:Connect(function(input)
+			local active = Drag.input
+			if not active then return end
+			local follows = input == active
+				or (active.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
+			if not follows then return end
+			local view = screen.AbsoluteSize
+			local halfX, halfY = math.max(view.X * 0.5 - 40, 0), math.max(view.Y * 0.5 - 20, 0)
+			local x = PMath.clamp(startOffset.X + (input.Position.X - startPos.X), -halfX, halfX)
+			local y = PMath.clamp(startOffset.Y + (input.Position.Y - startPos.Y), -halfY, halfY)
+			anchor.Position = UDim2.new(0.5, x, 0.5, y)
+		end))
+		track(UserInputService.InputEnded:Connect(function(input)
+			local active = Drag.input
+			if active and (input == active or input.UserInputType == Enum.UserInputType.MouseButton1) then
+				Drag.input = nil
+			end
+		end))
+	end
+end
+
 local function unload() end -- replaced below; referenced by the Unload button
 
 local ballBox = tab:AddLeftGroupbox("Ball")
@@ -1390,6 +1445,13 @@ unload = function()
 	spyStop()
 	ballHighlight:Destroy()
 	gui:Destroy()
+	if Drag.anchor then
+		pcall(function()
+			if Drag.holder.Parent == Drag.anchor then Drag.holder.Parent = Drag.screen end
+			Drag.handle:Destroy()
+			Drag.anchor:Destroy()
+		end)
+	end
 	if uiOwned then
 		pcall(function() Ui:Unload() end)
 	else
