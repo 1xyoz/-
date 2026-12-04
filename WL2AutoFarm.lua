@@ -22,6 +22,7 @@ local CONFIG = {
 	QuestTakeRetries = 3,
 	StreamWait = 4,         -- s to wait for a mob's parts after RequestStreamAroundAsync
 	ArriveDistance = 2,
+	NoWeaponRespawn = 3,    -- s without any M1 tool before respawning (the server re-gives Combat on spawn)
 }
 
 local Players = game:GetService("Players")
@@ -186,6 +187,8 @@ local State = {
 	Connections = {},
 	TakeFailures = 0,
 	SavedCollide = {},
+	RespawnNoWeapon = true,
+	NoWeaponSince = nil,
 }
 
 local function track(c) State.Connections[#State.Connections + 1] = c return c end
@@ -354,10 +357,22 @@ local function fightMob(mob)
 		if (root.Position - stand).Magnitude < 8 and os.clock() - lastAttack >= CONFIG.AttackInterval then
 			local tool = ensureTool(char, hum)
 			if tool then
+				State.NoWeaponSince = nil
 				lastAttack = os.clock()
 				AttackRemote:FireServer("M1", tool.Name, false)
 			else
-				State.Status = "M1 무기 없음 (Combat 툴이 백팩에 있어야 함)"
+				-- measured 2026-12-04: the Combat tool vanished from Backpack after a level-up and came
+				-- back only on respawn
+				State.NoWeaponSince = State.NoWeaponSince or os.clock()
+				State.Status = "M1 무기 없음"
+				if State.RespawnNoWeapon and os.clock() - State.NoWeaponSince >= CONFIG.NoWeaponRespawn then
+					State.Status = "무기 없음 → 리스폰"
+					State.NoWeaponSince = nil
+					State.Goal = nil
+					hum.Health = 0
+					task.wait(1)
+					return
+				end
 			end
 		end
 		task.wait()
@@ -563,9 +578,11 @@ local manualDrop = farmBox:AddDropdown("WL2_Manual", {
 })
 State.Manual = manualDrop.Value or State.Manual
 
+local weaponList = listWeapons()
 local weaponDrop = farmBox:AddDropdown("WL2_Weapon", {
 	Text = "무기 (M1)",
-	Values = listWeapons(),
+	Values = weaponList,
+	Default = weaponList[1],
 	Callback = function(v) State.Tool = v end,
 })
 State.Tool = weaponDrop.Value
@@ -579,6 +596,11 @@ farmBox:AddToggle("WL2_QuitOther", {
 	Default = false,
 	Risk = true,
 	Callback = function(v) State.QuitOther = v end,
+})
+farmBox:AddToggle("WL2_RespawnNoWeapon", {
+	Text = "무기 사라지면 리스폰",
+	Default = true,
+	Callback = function(v) State.RespawnNoWeapon = v end,
 })
 farmBox:AddToggle("WL2_AntiAfk", {
 	Text = "Anti-AFK",
