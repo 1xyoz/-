@@ -63,3 +63,20 @@ raw 링크는 저장소가 **Public**일 때만 동작함. private이면 `404: N
 ## 점검
 - 실행기 전용 API는 사용하지 않음. `getgenv`, `gethui`, `require`(PlayerModule)는 있으면 쓰고 없으면 대체 경로를 사용.
 - 수학 함수(피팅, 평면 교차, 화면 반지름, 점프 환산)는 Lua 5.5에서 합성 궤적으로 검증함. 실제 게임에서는 아직 검증 안 됨.
+
+---
+
+# WL2 Auto Farm (약한 유산 2 [돌 호흡], PlaceId 18337464872)
+
+`WL2AutoFarm.lua`: 레벨에 맞는 퀘스트를 자동으로 받고 타깃 몹을 잡는 오토팜. 메뉴는 1xyoz-ui v2 `farm` 탭.
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/1xyoz/-/ccr-f193a068-jl8ct7/WL2AutoFarm.lua"))()
+```
+
+- 퀘스트 표는 하드코딩 안 함: `Workspace.TalkNPC`의 QuestGiver NPC마다 `Modules.Items.GetItemInfo`로 NeedLVL/Target/NeedKill 등을 런타임에 읽음 (측정 시 40개, Lv 0 Weak Demons ~ Lv 1850 Gyomei).
+- 퀘스트 수락 `Events.QuestTake:FireServer(npc, NeedKill, Reward, TargetName, QuestName)`, 공격 `Remotes.Attack:FireServer("M1", 툴, false)`.
+- 메뉴: 오토팜, 범위(전체/일반 몹만), 퀘스트 수동 선택, 무기, 다른 퀘스트 자동 포기(기본 꺼짐), 무기 사라지면 리스폰, Anti-AFK, 이동 속도/뒤 거리/높이/공격 간격.
+- 다른 퀘스트(온보딩 등)가 걸려 있으면 퀘스트 없이 레벨 맞는 몹을 잡음 (킬 XP).
+- 확인됨(placeVersion 1688): 몹 공격·킬 XP (Lv 1→7). 레벨업 후 Combat 툴이 사라지는 경우가 있었고 리스폰으로 복구됨.
+- 미확인: QuestTake 수락 경로(온보딩 퀘스트 때문에 아직 못 탐), 보스 퀘스트 전투, `Tanjiro` 퀘스트가 `Tanjiro (Water)` 모델과 맞는지.
