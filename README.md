@@ -68,7 +68,7 @@ raw 링크는 저장소가 **Public**일 때만 동작함. private이면 `404: N
 
 # WL2 Auto Farm (약한 유산 2 [돌 호흡], PlaceId 18337464872)
 
-`WL2AutoFarm.lua`: 레벨에 맞는 퀘스트를 자동으로 받고 타깃 몹을 잡는 오토팜. 메뉴는 1xyoz-ui v2 `farm` 탭.
+`WL2AutoFarm.lua`: 레벨에 맞는 퀘스트를 자동으로 받고 타깃 몹을 잡는 오토팜. 메뉴는 1xyoz-ui v2 `main` 탭.
 
 ```lua
 loadstring(game:HttpGet("https://raw.githubusercontent.com/1xyoz/-/ccr-f193a068-jl8ct7/WL2AutoFarm.lua"))()

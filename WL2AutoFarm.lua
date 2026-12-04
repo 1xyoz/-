@@ -542,8 +542,10 @@ if not Ui then
 end
 
 local Window = Ui:CreateWindow()
-pcall(function() Window:SetWindowTitle("1xyoz | Weak Legacy 2") end)
-local Tab = Window:AddTab("farm")
+if uiOwned then
+	pcall(function() Window:SetWindowTitle("1xyoz | Weak Legacy 2") end)
+end
+local Tab = Window:AddTab("main") -- the library creates 'main' on load; AddTab returns the existing one
 Tab:ShowTab()
 
 local farmBox = Tab:AddLeftGroupbox("Auto Farm")
@@ -634,7 +636,10 @@ local function unload()
 	if uiOwned then
 		pcall(function() Ui:Unload() end)
 	else
-		pcall(function() Tab.Page:Destroy() end)
+		-- the window belongs to another script: remove only this script's groups from 'main'
+		for _, box in ipairs({ farmBox, tuneBox, infoBox }) do
+			pcall(function() box.Instance:Destroy() end)
+		end
 	end
 	if genv.WL2AutoFarmUnload == unload then genv.WL2AutoFarmUnload = nil end
 end
@@ -654,4 +659,4 @@ task.spawn(function()
 	end
 end)
 
-notify(string.format("로드 완료: 퀘스트 %d개, farm 탭", #Quests))
+notify(string.format("로드 완료: 퀘스트 %d개, main 탭", #Quests))
