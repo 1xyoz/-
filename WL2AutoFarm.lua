@@ -439,8 +439,9 @@ end
 --   Dash:   Character.Movement.DashEvent:FireServer(char, "Forward", "EvasiveDash")
 --   Buy Katana: Events.TeacherEvents.S1:FireServer() near the TalkNPC whose Info.Type == "BuyKatana" (100 yen)
 --   Meet Quest Dummy 1: Remotes.OnboardingProgress:FireServer("QuestDummy1Interact") near Quest Dummy 1
---   Basic Attacks: M1 hits on any mob. Practice Breathing: not observed (skipped on this account); handled
---     by holding the breathing key G.
+--   Practice Breathing: Events.Breathing:FireServer("BeginHamonBreathing") / ("StopHamonBreathing")
+--     (NHUD BreathingContainer script; the step itself was skipped on the test account)
+--   Basic Attacks: M1 hits on any mob.
 ----------------------------------------------------------------------------------------------------
 
 local function findTalkNpcByType(kind)
@@ -504,12 +505,14 @@ Onboarding["Onboarding: Dash"] = function(name)
 end
 
 Onboarding["Onboarding: Practice Breathing"] = function(name)
-	State.Status = "온보딩: 호흡 (G 유지)"
-	local ok, vim = pcall(function() return game:GetService("VirtualInputManager") end)
-	if not ok then task.wait(2) return end
-	vim:SendKeyEvent(true, Enum.KeyCode.G, false, game)
+	-- remote instead of a simulated G key: VirtualInputManager key events turn on
+	-- UserInputService.KeyboardEnabled on touch devices, which shrank the menu
+	local breathing = Events:FindFirstChild("Breathing")
+	if not (breathing and breathing:IsA("RemoteEvent")) then task.wait(2) return end
+	State.Status = "온보딩: 호흡"
+	breathing:FireServer("BeginHamonBreathing")
 	waitQuestChange(name, 8)
-	vim:SendKeyEvent(false, Enum.KeyCode.G, false, game)
+	breathing:FireServer("StopHamonBreathing")
 end
 
 Onboarding["Onboarding: Buy Katana"] = function(name)
@@ -631,6 +634,16 @@ end))
 local UI_URL = "https://raw.githubusercontent.com/1xyoz/1xyoz-ui/main/main.lua"
 
 local function loadUiLibrary()
+	-- 1xyoz-ui caps the scale at 1.0 unless TouchEnabled and not KeyboardEnabled; on Delta/Android
+	-- KeyboardEnabled can turn true (simulated key events, hardware keyboard), which shrank the window
+	-- from 1.234 to 1.0 on the user's 1316x823 tablet (measured). Allow the touch maximum on any
+	-- touch device.
+	if UserInputService.TouchEnabled then
+		local opts = type(genv.OneXyozUIOptions) == "table" and genv.OneXyozUIOptions or {}
+		opts.Scale = type(opts.Scale) == "table" and opts.Scale or {}
+		opts.Scale.DesktopMax = 1.30
+		genv.OneXyozUIOptions = opts
+	end
 	local existing = genv.OneXyozUILibrary
 	if type(existing) == "table" and not existing._dead and existing.Window and existing.ScreenGui then
 		return existing, false
