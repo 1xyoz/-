@@ -433,6 +433,112 @@ local function farmTarget(target)
 	task.wait(1)
 end
 
+----------------------------------------------------------------------------------------------------
+-- Onboarding steps (measured 2026-12-04; QuestTake/QuestQuit are ignored by the server until done)
+--   Block:  Remotes.Attack:FireServer("Block", tool) while a mob hits you, then "Unblock"
+--   Dash:   Character.Movement.DashEvent:FireServer(char, "Forward", "EvasiveDash")
+--   Buy Katana: Events.TeacherEvents.S1:FireServer() near the TalkNPC whose Info.Type == "BuyKatana" (100 yen)
+--   Meet Quest Dummy 1: Remotes.OnboardingProgress:FireServer("QuestDummy1Interact") near Quest Dummy 1
+--   Basic Attacks: M1 hits on any mob. Practice Breathing: not observed (skipped on this account); handled
+--     by holding the breathing key G.
+----------------------------------------------------------------------------------------------------
+
+local function findTalkNpcByType(kind)
+	for _, d in ipairs(TalkNPC:GetDescendants()) do
+		if d.Name == "Type" and d:IsA("StringValue") and d.Value == kind and d.Parent and d.Parent.Name == "Info" then
+			return d.Parent.Parent
+		end
+	end
+	return nil
+end
+
+local function goNear(model)
+	local pivot = model:GetPivot()
+	flyTo(pivot.Position + pivot.LookVector * 4, 60)
+	pcall(function() LocalPlayer:RequestStreamAroundAsync(pivot.Position, 2) end)
+	task.wait(0.5)
+end
+
+local function waitQuestChange(name, timeout)
+	local deadline = os.clock() + timeout
+	while State.Enabled and os.clock() < deadline do
+		if currentQuestName() ~= name then return true end
+		task.wait(0.2)
+	end
+	return false
+end
+
+local Onboarding = {}
+
+Onboarding["Onboarding: Block"] = function(name)
+	local q = pickQuest()
+	local char, hum, root = getCharacter()
+	if not (q and char) then task.wait(1) return end
+	local mob = nearest(findMobs(q.Target), root.Position)
+	if not mob then farmTarget(q.Target) return end
+	State.Status = "온보딩: 블록 (" .. mob.Name .. ")"
+	local tool = ensureTool(char, hum)
+	if not tool then task.wait(1) return end
+	local deadline = os.clock() + 30
+	while State.Enabled and os.clock() < deadline and currentQuestName() == name and mob.Parent and aliveMob(mob) do
+		local mr = mob:FindFirstChild("HumanoidRootPart")
+		if mr then
+			local stand = mr.Position + mr.CFrame.LookVector * 3
+			State.Goal = CFrame.lookAt(stand, mr.Position)
+		end
+		AttackRemote:FireServer("Block", tool.Name)
+		task.wait(0.4)
+	end
+	AttackRemote:FireServer("Unblock", tool.Name)
+end
+
+Onboarding["Onboarding: Dash"] = function(name)
+	local char = getCharacter()
+	local movement = char and char:FindFirstChild("Movement")
+	local dash = movement and movement:FindFirstChild("DashEvent")
+	State.Status = "온보딩: 대시"
+	if dash and dash:IsA("RemoteEvent") then
+		dash:FireServer(char, "Forward", "EvasiveDash")
+	end
+	if not waitQuestChange(name, 3) then task.wait(2) end
+end
+
+Onboarding["Onboarding: Practice Breathing"] = function(name)
+	State.Status = "온보딩: 호흡 (G 유지)"
+	local ok, vim = pcall(function() return game:GetService("VirtualInputManager") end)
+	if not ok then task.wait(2) return end
+	vim:SendKeyEvent(true, Enum.KeyCode.G, false, game)
+	waitQuestChange(name, 8)
+	vim:SendKeyEvent(false, Enum.KeyCode.G, false, game)
+end
+
+Onboarding["Onboarding: Buy Katana"] = function(name)
+	local beli = tonumber(playerValue("Data", "Beli")) or 0
+	if beli < 100 then
+		local q = pickQuest()
+		State.Status = "온보딩: 카타나 살 돈 모으는 중 (" .. beli .. "/100)"
+		if q then farmTarget(q.Target) else task.wait(1) end
+		return
+	end
+	local seller = findTalkNpcByType("BuyKatana")
+	local buy = Events:FindFirstChild("TeacherEvents") and Events.TeacherEvents:FindFirstChild("S1")
+	if not (seller and buy) then State.Status = "온보딩: 카타나 상인/리모트 없음" task.wait(2) return end
+	State.Status = "온보딩: 카타나 구매"
+	goNear(seller)
+	buy:FireServer()
+	waitQuestChange(name, 4)
+end
+
+Onboarding["Onboarding: Meet Quest Dummy 1"] = function(name)
+	local npc = TalkNPC:FindFirstChild("Quest Dummy 1")
+	local remote = Remotes:FindFirstChild("OnboardingProgress")
+	if not (npc and remote) then task.wait(2) return end
+	State.Status = "온보딩: Quest Dummy 1 만나기"
+	goNear(npc)
+	remote:FireServer("QuestDummy1Interact")
+	waitQuestChange(name, 4)
+end
+
 local function farmStep()
 	local char = getCharacter()
 	if not char then
@@ -467,7 +573,12 @@ local function farmStep()
 		farmTarget(active.Target)
 		return
 	end
-	-- some other quest (onboarding, events)
+	local step = Onboarding[questName]
+	if step then
+		step(questName)
+		return
+	end
+	-- some other quest (Basic Attacks onboarding, events): M1 on the level mob counts for Basic Attacks
 	if State.QuitOther and QuestQuitRemote then
 		State.Status = "다른 퀘스트 포기: " .. questName
 		QuestQuitRemote:FireServer()
@@ -599,7 +710,7 @@ farmBox:AddButton("무기 목록 새로고침", function()
 end)
 
 farmBox:AddToggle("WL2_QuitOther", {
-	Text = "다른 퀘스트 자동 포기 (온보딩 포함)",
+	Text = "모르는 퀘스트 자동 포기 (온보딩 제외)",
 	Default = false,
 	Risk = true,
 	Callback = function(v) State.QuitOther = v end,
