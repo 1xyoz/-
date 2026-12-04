@@ -14,7 +14,8 @@
 -- the server credits kills. Movement speed and attack interval are uncalibrated.
 
 local CONFIG = {
-	MoveSpeed = 140,        -- studs/s while flying to an NPC or mob (uncalibrated against server checks)
+	MoveMode = "TP",        -- "TP": instant CFrame set; "비행": fly at MoveSpeed (user saw rubber-banding with flying)
+	MoveSpeed = 140,        -- studs/s in 비행 mode (uncalibrated against server checks)
 	AttackInterval = 0.25,  -- s between M1 requests (the 6 s test used 0.25)
 	BehindDistance = 3,     -- studs behind the mob's HumanoidRootPart
 	Height = 0,             -- studs above the mob's HumanoidRootPart
@@ -244,6 +245,10 @@ track(RunService.Heartbeat:Connect(function(dt)
 	root.AssemblyLinearVelocity = Vector3.zero
 	root.AssemblyAngularVelocity = Vector3.zero
 	local goal = State.Goal
+	if CONFIG.MoveMode == "TP" then
+		root.CFrame = goal
+		return
+	end
 	local delta = goal.Position - root.Position
 	local step = CONFIG.MoveSpeed * math.min(dt, 0.1)
 	if delta.Magnitude <= step then
@@ -611,7 +616,14 @@ farmBox:AddToggle("WL2_AntiAfk", {
 })
 
 local tuneBox = Tab:AddRightGroupbox("Settings")
-tuneBox:AddSlider("WL2_Speed", { Text = "이동 속도", Min = 40, Max = 400, Default = CONFIG.MoveSpeed, Rounding = 0,
+local moveDrop = tuneBox:AddDropdown("WL2_MoveMode", {
+	Text = "이동 방식",
+	Values = { "TP", "비행" },
+	Default = CONFIG.MoveMode,
+	Callback = function(v) CONFIG.MoveMode = v or CONFIG.MoveMode end,
+})
+CONFIG.MoveMode = moveDrop.Value or CONFIG.MoveMode
+tuneBox:AddSlider("WL2_Speed", { Text = "비행 속도", Min = 40, Max = 400, Default = CONFIG.MoveSpeed, Rounding = 0,
 	Callback = function(v) CONFIG.MoveSpeed = v end })
 tuneBox:AddSlider("WL2_Behind", { Text = "뒤 거리", Min = 0, Max = 10, Default = CONFIG.BehindDistance, Rounding = 1,
 	Callback = function(v) CONFIG.BehindDistance = v end })
