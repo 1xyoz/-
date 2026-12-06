@@ -1,0 +1,5 @@
+build-android/
+build-java/
+out/
+*.jks
+__pycache__/
