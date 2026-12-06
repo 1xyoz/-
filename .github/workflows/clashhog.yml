@@ -1,0 +1,31 @@
+name: ClashHog build
+
+on:
+  push:
+    paths:
+      - "ClashHog/**"
+      - ".github/workflows/clashhog.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
+      - name: Build libcrhelper.so + crhelper.dex
+        working-directory: ClashHog
+        run: |
+          export ANDROID_SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          export ANDROID_NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo "NDK: $ANDROID_NDK"
+          ./build.sh
+          file build-android/libcrhelper.so
+          ls -la build-android/libcrhelper.so build-java/crhelper.dex
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crhelper-arm64
+          path: |
+            ClashHog/build-android/libcrhelper.so
+            ClashHog/build-java/crhelper.dex

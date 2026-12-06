@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Builds libcrhelper.so (arm64-v8a) and crhelper.dex.
+# Builds libcrhelper.so (arm64-v8a) and crhelper.dex. Also runs in GitHub Actions (.github/workflows/clashhog.yml).
 #   ANDROID_NDK   path to an NDK (r26+)
-#   ANDROID_SDK   path to the SDK (needs platforms/android-34 and build-tools with d8)
+#   ANDROID_SDK   path to the SDK (uses the newest platforms/android-* and build-tools with d8)
 set -euo pipefail
 cd "$(dirname "$0")"
 : "${ANDROID_NDK:?set ANDROID_NDK}"
 : "${ANDROID_SDK:?set ANDROID_SDK}"
 BT=$(ls -d "$ANDROID_SDK"/build-tools/* | sort -V | tail -1)
-JAR="$ANDROID_SDK/platforms/android-34/android.jar"
+PLATFORM=$(ls -d "$ANDROID_SDK"/platforms/android-* | sort -V | tail -1)
+JAR="$PLATFORM/android.jar"
+[ -f "$JAR" ] || { echo "android.jar not found under $ANDROID_SDK/platforms"; exit 1; }
 
 cmake -S . -B build-android -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
