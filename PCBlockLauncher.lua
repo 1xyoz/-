@@ -46,8 +46,13 @@ local CONFIG = {
 	},
 	Launch = {
 		Power = 1.0,          -- [0,1]; 1 = full charge. Larger = farther.
-		Interval = 0.55,      -- seconds between auto-fires. Fire is server-rate-limited to 2/s
-		                      -- (burst 2), so keep this >= ~0.5.
+		-- Auto-launch is success-driven: it fires, waits for stats.launches to rise (a confirmed
+		-- launch), then fires again after MinGap. The real limiter is the SERVER cooldown
+		-- (GameConfig.Cannon.baseCooldown = 3s on b180, reduced by the 'efficiency' upgrade); it is
+		-- not exposed in client state (cooldownUntil stayed 0 in tests), so we detect success
+		-- instead of guessing a fixed rate. RetryTimeout re-fires if a launch never registers.
+		MinGap = 0.3,         -- never fire faster than this (stays under the Fire 2/s rate limit)
+		RetryTimeout = 2.0,   -- if no launch registers within this, re-fire (covers dropped sends)
 		Premium = nil,        -- an owned premium block id, or nil for the loaded (normal) block.
 	},
 	Economy = {
@@ -255,7 +260,8 @@ local function doMount()
 	return fire("Mount")
 end
 
-local launchStats = { lastLaunches = 0, lastDistance = 0 }
+-- success-driven auto-launch control
+local launch = { clock = 0, awaiting = false, atFire = 0, nextDelay = 0 }
 
 local function doLaunch()
 	local st = getState()
@@ -543,7 +549,7 @@ end
 -- 12. MAIN LOOPS (Heartbeat with independent timers)
 --==================================================================================================
 
-local timers = { launch = 0, sell = 0, afk = 0, equip = 0, claim = 0 }
+local timers = { mount = 0, sell = 0, afk = 0, equip = 0, claim = 0 }
 
 track(RunService.Heartbeat:Connect(function(dt)
 	if not App.alive then return end
@@ -558,18 +564,46 @@ track(RunService.Heartbeat:Connect(function(dt)
 	if Flags.AutoMount then
 		local st = getState()
 		if st and st.mounted == false then
-			timers.launch = timers.launch + dt
-			if timers.launch >= 0.75 then timers.launch = 0; doMount() end
+			timers.mount = timers.mount + dt
+			if timers.mount >= 0.75 then timers.mount = 0; doMount() end
+		else
+			timers.mount = 0
 		end
 	end
 
-	-- auto launch
+	-- auto launch (success-driven: fire, wait for launches to rise, fire again)
 	if Flags.AutoLaunch then
-		timers.launch = timers.launch + dt
-		if timers.launch >= math.max(0.45, tonumber(CONFIG.Launch.Interval) or 0.55) then
-			timers.launch = 0
-			doLaunch()
+		local st = getState()
+		local cur = (st and st.stats and tonumber(st.stats.launches)) or 0
+		launch.clock = launch.clock + dt
+		if launch.awaiting then
+			if cur > launch.atFire then
+				-- confirmed launch; queue the next one after a short gap
+				launch.awaiting = false
+				launch.clock = 0
+				launch.nextDelay = CONFIG.Launch.MinGap
+			elseif launch.clock >= (tonumber(CONFIG.Launch.RetryTimeout) or 2.0) then
+				-- send was dropped or rejected; retry
+				launch.awaiting = false
+				launch.clock = 0
+				launch.nextDelay = 0
+			end
+		else
+			if launch.clock >= math.max(CONFIG.Launch.MinGap, launch.nextDelay or 0) then
+				local ok = doLaunch()
+				launch.clock = 0
+				if ok then
+					launch.awaiting = true
+					launch.atFire = cur
+					launch.nextDelay = 0
+				else
+					-- not mounted / not loaded yet; back off a little
+					launch.nextDelay = 0.4
+				end
+			end
 		end
+	else
+		launch.awaiting = false
 	end
 
 	-- economy timers
@@ -681,9 +715,13 @@ gbAuto:AddSlider("PCL_Power", {
 	Text = "발사 파워", Min = 0.1, Max = 1, Rounding = 2, Default = CONFIG.Launch.Power,
 	Callback = function(v) CONFIG.Launch.Power = v end,
 })
-gbAuto:AddSlider("PCL_Interval", {
-	Text = "발사 간격", Min = 0.45, Max = 3, Rounding = 2, Suffix = "s", Default = CONFIG.Launch.Interval,
-	Callback = function(v) CONFIG.Launch.Interval = v end,
+gbAuto:AddSlider("PCL_MinGap", {
+	Text = "최소 발사 간격", Min = 0.2, Max = 2, Rounding = 2, Suffix = "s", Default = CONFIG.Launch.MinGap,
+	Callback = function(v) CONFIG.Launch.MinGap = v end,
+})
+gbAuto:AddSlider("PCL_Retry", {
+	Text = "재시도 간격 (발사 미등록 시)", Min = 0.5, Max = 5, Rounding = 1, Suffix = "s", Default = CONFIG.Launch.RetryTimeout,
+	Callback = function(v) CONFIG.Launch.RetryTimeout = v end,
 })
 gbAuto:AddDivider()
 gbAuto:AddButton("지금 1회 발사", function()
