@@ -209,7 +209,7 @@ end
 
 local Flags = {
 	AutoLaunch = false,
-	AutoMount = true,
+	AutoMount = false,
 	AutoSellDupes = false,
 	AutoAfk = false,
 	AutoEquipBest = false,
@@ -272,7 +272,6 @@ local function doLaunch()
 	-- Validate we can launch: mounted and a block is loaded.
 	if st then
 		if not st.mounted then
-			if Flags.AutoMount then doMount() end
 			return false, "마운트 대기"
 		end
 		if (st.loaded or "") == "" then
@@ -495,20 +494,14 @@ local function destroyEsp()
 end
 
 local function findFlyingBlock()
-	-- the client-side flight preview part is named "LocalFlight"; real projectiles sit in Projectiles
-	local best, bestY
-	local function consider(inst)
-		if inst:IsA("BasePart") and inst.Name == "LocalFlight" then return inst end
-		return nil
-	end
 	local lf = Workspace:FindFirstChild("LocalFlight")
 	if lf and lf:IsA("BasePart") then return lf end
 	local proj = Workspace:FindFirstChild("Projectiles")
-	if proj then
-		for _, child in ipairs(proj:GetDescendants()) do
-			if child:IsA("BasePart") then
-				if not best or child.Position.Y > (bestY or -1e9) then best, bestY = child, child.Position.Y end
-			end
+	if not proj then return nil end
+	local best, bestY
+	for _, child in ipairs(proj:GetDescendants()) do
+		if child:IsA("BasePart") and (not best or child.Position.Y > bestY) then
+			best, bestY = child, child.Position.Y
 		end
 	end
 	return best
@@ -582,22 +575,28 @@ track(RunService.Heartbeat:Connect(function(dt)
 	-- auto launch (success-driven: fire, wait for launches to rise, fire again)
 	if Flags.AutoLaunch then
 		local st = getState()
-		local cur = (st and st.stats and tonumber(st.stats.launches)) or 0
-		launch.clock = launch.clock + dt
-		if launch.awaiting then
-			if cur > launch.atFire then
-				-- confirmed launch; queue the next one after a short gap
-				launch.awaiting = false
-				launch.clock = 0
-				launch.nextDelay = CONFIG.Launch.MinGap
-			elseif launch.clock >= (tonumber(CONFIG.Launch.RetryTimeout) or 2.0) then
-				-- send was dropped or rejected; retry
-				launch.awaiting = false
-				launch.clock = 0
-				launch.nextDelay = 0
+		if st and st.mounted == false then
+			launch.awaiting = false
+			timers.mount = timers.mount + dt
+			if timers.mount >= 0.75 then
+				timers.mount = 0
+				if CONFIG.Launch.MountTeleport then pcall(teleportToCannon) end
+				doMount()
 			end
 		else
-			if launch.clock >= math.max(CONFIG.Launch.MinGap, launch.nextDelay or 0) then
+			local cur = (st and st.stats and tonumber(st.stats.launches)) or 0
+			launch.clock = launch.clock + dt
+			if launch.awaiting then
+				if cur > launch.atFire then
+					launch.awaiting = false
+					launch.clock = 0
+					launch.nextDelay = CONFIG.Launch.MinGap
+				elseif launch.clock >= (tonumber(CONFIG.Launch.RetryTimeout) or 2.0) then
+					launch.awaiting = false
+					launch.clock = 0
+					launch.nextDelay = 0
+				end
+			elseif launch.clock >= math.max(CONFIG.Launch.MinGap, launch.nextDelay or 0) then
 				local ok = doLaunch()
 				launch.clock = 0
 				if ok then
@@ -605,7 +604,6 @@ track(RunService.Heartbeat:Connect(function(dt)
 					launch.atFire = cur
 					launch.nextDelay = 0
 				else
-					-- not mounted / not loaded yet; back off a little
 					launch.nextDelay = 0.4
 				end
 			end
@@ -710,6 +708,23 @@ local statusLabels = {}
 local tabLaunch = addTab("발사")
 tabLaunch:ShowTab()
 
+-- remove the library's default empty 'main' tab
+do
+	local tabs = window.Tabs
+	if tabs then
+		for i = #tabs, 1, -1 do
+			if tabs[i].Name == "main" then
+				local t = tabs[i]
+				pcall(function()
+					if t.Button then t.Button:Destroy() end
+					if t.Page then t.Page:Destroy() end
+				end)
+				table.remove(tabs, i)
+			end
+		end
+	end
+end
+
 local gbAuto = tabLaunch:AddLeftGroupbox("자동 발사")
 gbAuto:AddToggle("PCL_AutoMount", {
 	Text = "자동 마운트 (대포 탑승 유지)", Default = Flags.AutoMount,
@@ -771,7 +786,6 @@ gbPremium:AddButton("보유 목록 새로고침", function()
 	premiumDrop:SetValue(premiumNone)
 	CONFIG.Launch.Premium = nil
 end)
-gbPremium:AddLabel("보유한 프리미엄/럭키 블록만 목록에 떠. 없으면 일반 블록으로 발사해.", true)
 
 local gbLStat = tabLaunch:AddRightGroupbox("상태")
 statusLabels.launch = gbLStat:AddLabel("발사: -")
@@ -851,7 +865,6 @@ local function buyBlock(n)
 end
 gbBlock:AddButton("x1 구매", function() buyBlock(1) end)
 gbBlock:AddButton("x10 구매", function() buyBlock(10) end)
-gbBlock:AddLabel("가격은 GameConfig 기준. 보유 credits가 모자라면 서버가 무시해.", true)
 
 local gbCrate = tabShop:AddRightGroupbox("크레이트")
 local crateValues, crateIndex = {}, {}
@@ -874,11 +887,9 @@ gbCrate:AddButton("크레이트 1개 구매", function()
 	local ok, err = fire("BuyCrate", id, 1)
 	notifyOut(ok and ("BuyCrate " .. id) or ("실패: " .. tostring(err)))
 end)
-gbCrate:AddLabel("주의: 일부 크레이트는 Robux(기프트 상품)일 수 있어. 확인 후 눌러.", true)
 
 local gbUpg = tabShop:AddRightGroupbox("업그레이드 (읽기 전용)")
 local upgLabel = gbUpg:AddLabel("...", true)
-gbUpg:AddLabel("구매 리모트가 Remotes에 없어서(월드 상점 프롬프트 방식) 여기선 레벨/비용만 표시해.", true)
 
 -- ----- Movement tab ---------------------------------------------------------------------------
 local tabMove = addTab("이동")
@@ -953,16 +964,6 @@ gbEsp:AddColorPicker("PCL_EspColor", {
 	Callback = function(c) CONFIG.Esp.Color = c end,
 })
 
-local gbExp = tabInfo:AddRightGroupbox("실험적 (미검증)")
-gbExp:AddLabel("아래는 시그니처 미확인. 눌러서 효과를 직접 확인해 줘.", true)
-gbExp:AddButton("존 해금 시도 (UnlockZone)", function()
-	local st = getState()
-	local next = ((st and st.unlockedZone) or 1) + 1
-	local before = st and st.unlockedZone
-	fire("UnlockZone", next)
-	notifyOut(("UnlockZone(%d) 전송 — 해금 전 존=%s. 바뀌는지 확인해 줘(이 인자는 미검증)."):format(next, tostring(before)))
-end)
-
 -- ----- Settings tab ---------------------------------------------------------------------------
 local tabSet = addTab("설정")
 local gbSet = tabSet:AddLeftGroupbox("설정")
@@ -970,15 +971,9 @@ gbSet:AddToggle("PCL_AntiAfk", {
 	Text = "Anti-AFK (방치 강퇴 방지)", Default = Flags.AntiAfk,
 	Callback = function(v) Flags.AntiAfk = v end,
 })
-gbSet:AddLabel(("메뉴 열기/닫기: %s (또는 화면의 ToggleUI 버튼)"):format(CONFIG.ToggleKey.Name), true)
 gbSet:AddDivider()
 local unload -- forward
 gbSet:AddButton("스크립트 종료 (Unload)", function() unload() end)
-
-local gbAbout = tabSet:AddRightGroupbox("정보")
-gbAbout:AddLabel("게임: [🎁 선물] PC 블록을 던지세요! (YEIN STUDIOS)", true)
-gbAbout:AddLabel(("리모트 측정 기준 placeVersion %d · 현재 %d"):format(MEASURED_PLACE_VERSION, game.PlaceVersion), true)
-gbAbout:AddLabel(("Cannon.pitch = %s"):format(tostring(CANNON_PITCH)), true)
 
 --==================================================================================================
 -- 15. STATUS REFRESH
@@ -1042,12 +1037,12 @@ local function refreshStatus()
 	end
 end
 
-track(task.spawn and task.spawn(function()
+task.spawn(function()
 	while App.alive do
 		pcall(refreshStatus)
 		task.wait(0.5)
 	end
-end))
+end)
 
 --==================================================================================================
 -- 16. UNLOAD
