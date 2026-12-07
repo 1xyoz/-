@@ -54,6 +54,10 @@ local CONFIG = {
 		MinGap = 0.3,         -- never fire faster than this (stays under the Fire 2/s rate limit)
 		RetryTimeout = 2.0,   -- if no launch registers within this, re-fire (covers dropped sends)
 		Premium = nil,        -- an owned premium block id, or nil for the loaded (normal) block.
+		-- VERIFIED: Mount is server-validated against proximity to the cannon console; sending Mount
+		-- while the character is away does nothing (mounted stays false, and Fire is then ignored).
+		-- So auto-mount teleports to the cannon StandSpot first. Turn this off to position manually.
+		MountTeleport = true,
 	},
 	Economy = {
 		SellInterval = 5,     -- seconds between SellDuplicates when Auto Sell is on
@@ -565,7 +569,11 @@ track(RunService.Heartbeat:Connect(function(dt)
 		local st = getState()
 		if st and st.mounted == false then
 			timers.mount = timers.mount + dt
-			if timers.mount >= 0.75 then timers.mount = 0; doMount() end
+			if timers.mount >= 0.75 then
+				timers.mount = 0
+				if CONFIG.Launch.MountTeleport then pcall(teleportToCannon) end
+				doMount()
+			end
 		else
 			timers.mount = 0
 		end
@@ -705,7 +713,11 @@ tabLaunch:ShowTab()
 local gbAuto = tabLaunch:AddLeftGroupbox("자동 발사")
 gbAuto:AddToggle("PCL_AutoMount", {
 	Text = "자동 마운트 (대포 탑승 유지)", Default = Flags.AutoMount,
-	Callback = function(v) Flags.AutoMount = v; if v then doMount() end end,
+	Callback = function(v) Flags.AutoMount = v; if v then if CONFIG.Launch.MountTeleport then pcall(teleportToCannon) end; doMount() end end,
+})
+gbAuto:AddToggle("PCL_MountTp", {
+	Text = "마운트 시 대포로 이동 (필수)", Default = CONFIG.Launch.MountTeleport,
+	Callback = function(v) CONFIG.Launch.MountTeleport = v end,
 })
 gbAuto:AddToggle("PCL_AutoLaunch", {
 	Text = "자동 발사", Default = Flags.AutoLaunch,
